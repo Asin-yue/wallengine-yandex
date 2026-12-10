@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Новая вкладка — WallEngine</title>
+  <link rel="stylesheet" href="newtab.css" />
+</head>
+<body>
+  <main id="stage-container" aria-label="WallEngine Stage"></main>
+
+  <div id="widgets-layer" class="widgets-layer">
+    <div id="search-widget" class="widget-box search-widget hidden">
+      <button id="search-drag-handle" class="widget-drag-grip" type="button" data-i18n-title="widgetSearchDragTitle" title="Перетащить строку поиска" aria-label="Drag">⋮⋮</button>
+      <form id="widget-search-form" class="search-pill-form" autocomplete="off">
+        <svg class="search-pill-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7.5"/>
+          <path d="M20.5 20.5l-4.2-4.2"/>
+        </svg>
+        <input
+          id="widget-search-input"
+          class="search-pill-input"
+          type="text"
+          data-i18n-placeholder="widgetSearchPlaceholder"
+          placeholder="Введите запрос или адрес"
+          spellcheck="false"
+        />
+        <button id="widget-search-submit" class="search-pill-submit hidden" type="submit" data-i18n-title="widgetSearchSubmitTitle" title="Найти">→</button>
+      </form>
+    </div>
+
+    <div id="pins-widget" class="widget-box pins-widget hidden">
+      <div class="pins-topbar">
+        <button id="pins-drag-handle" class="widget-drag-grip pins-grip" type="button" data-i18n-title="widgetDragTitle" title="Перетащить блок" aria-label="Drag">⋮⋮</button>
+      </div>
+      <div id="pins-grid" class="pins-grid"></div>
+    </div>
+
+    <div id="media-widget" class="widget-box media-widget hidden">
+      <button id="media-drag-handle" class="widget-drag-grip media-grip" type="button" data-i18n-title="widgetMediaDragTitle" title="Перетащить плеер" aria-label="Drag">⋮⋮</button>
+      <div class="media-top-row">
+        <button id="media-cover-btn" class="media-cover-wrap" type="button" data-i18n-title="widgetMediaFocusTab" title="Перейти к вкладке с музыкой">
+          <img id="media-cover-img" class="media-cover-img hidden" alt="" />
+          <span id="media-cover-fallback" class="media-cover-fallback" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </span>
+        </button>
+
+        <div class="media-meta">
+          <div id="media-title" class="media-title">НЕТ АКТИВНОЙ МУЗЫКИ</div>
+          <div id="media-artist" class="media-artist"></div>
+          <div id="media-album" class="media-album"></div>
+        </div>
+
+        <div class="media-right-cluster">
+          <div id="media-eq" class="media-eq" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="media-bottom-row">
+        <div id="media-progress-track" class="media-progress-track" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="media-progress-bg">
+            <div id="media-progress-fill" class="media-progress-fill"></div>
+          </div>
+          <div id="media-progress-thumb" class="media-progress-thumb"></div>
+        </div>
+        <div id="media-time-left" class="media-time-left">-00:00</div>
+      </div>
+
+      <div class="media-controls">
+        <button id="media-btn-prev" class="media-ctrl-btn" type="button" data-i18n-title="widgetMediaPrev" title="Предыдущий трек">⏮</button>
+        <button id="media-btn-playpause" class="media-ctrl-btn main" type="button" data-i18n-title="widgetMediaPlayPause" title="Пауза / Воспроизведение">⏯</button>
+        <button id="media-btn-next" class="media-ctrl-btn" type="button" data-i18n-title="widgetMediaNext" title="Следующий трек">⏭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pin-modal" class="pin-modal hidden" role="dialog" aria-modal="true">
+    <div class="pin-modal-card">
+      <div class="pin-modal-header">
+        <h3 id="pin-modal-title" data-i18n="pinModalAddTitle">Закрепить сайт или вкладку</h3>
+        <button id="pin-modal-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="pin-modal-tabs-bar" class="pin-modal-tabs">
+        <button class="seg-btn active" data-mode="link" type="button" data-i18n="pinModalTabLink">По ссылке</button>
+        <button class="seg-btn" data-mode="tabs" type="button" data-i18n="pinModalTabOpenTabs">Открытые вкладки</button>
+      </div>
+      <form id="pin-modal-link-pane" class="pin-modal-body">
+        <div class="pin-field">
+          <label for="pin-input-url" data-i18n="pinModalUrlLabel">Адрес (URL)</label>
+          <input id="pin-input-url" class="control-input" type="text" data-i18n-placeholder="pinModalUrlPlaceholder" placeholder="youtube.com или https://..." required />
+        </div>
+        <div class="pin-field">
+          <label for="pin-input-title" data-i18n="pinModalNameLabel">Название</label>
+          <input id="pin-input-title" class="control-input" type="text" data-i18n-placeholder="pinModalNamePlaceholder" placeholder="Например: YouTube" />
+        </div>
+        <div id="pin-modal-error" class="pin-modal-err hidden"></div>
+        <div class="pin-modal-footer">
+          <button id="pin-modal-cancel" class="btn btn-sm" type="button" data-i18n="pinModalCancel">Отмена</button>
+          <button class="btn btn-primary btn-sm" type="submit" data-i18n="pinModalSave">Сохранить</button>
+        </div>
+      </form>
+      <div id="pin-modal-open-tabs-pane" class="pin-modal-body hidden">
+        <div id="pin-open-tabs-list" class="pin-tabs-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="global-drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <div class="drop-icon">📦</div>
+      <div class="drop-title" data-i18n="dropTitle">Отпустите файлы, папку или архив с обоями</div>
+      <div class="drop-sub" data-i18n="dropSub">Поддерживаются .zip, .rar, .7z, .tar, .mp4, .webm, .pkg и Web-проекты</div>
+    </div>
+  </div>
+
+  <button
+    id="drawer-toggle"
+    class="corner-btn"
+    type="button"
+    data-i18n-title="cornerBtnTitle"
+    data-i18n-aria="cornerBtnAria"
+    title="Настройки обоев и библиотека (Alt+W)"
+    aria-label="Открыть библиотеку обоев"
+  >
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="14" rx="2"/>
+      <path d="M8 21h8"/>
+      <path d="M12 17v4"/>
+      <circle cx="8.5" cy="8.5" r="1.5"/>
+      <path d="M21 13l-4.5-4.5L9 16"/>
+    </svg>
+    <span data-i18n="cornerBtn">Обои</span>
+  </button>
+
+  <aside id="drawer" class="drawer hidden" aria-label="WallEngine">
+    <header class="drawer-header">
+      <div class="brand">
+        <img src="icons/icon.svg" alt="" class="brand-icon" />
+        <div>
+          <h1>WallEngine</h1>
+          <p id="active-subtitle" class="subtitle" data-i18n="loading">Загрузка...</p>
+        </div>
+      </div>
+      <div class="drawer-header-actions">
+        <select id="lang-select" class="lang-select" data-i18n-title="langTitle" title="Язык интерфейса" aria-label="Language">
+          <option value="auto" data-i18n="langAuto">Авто</option>
+          <option value="ru">RU</option>
+          <option value="en">EN</option>
+        </select>
+        <button id="drawer-close" class="icon-btn" type="button" data-i18n-title="closeTitle" data-i18n-aria="closeAria" title="Закрыть (Esc)" aria-label="Закрыть панель">✕</button>
+      </div>
+    </header>
+
+    <div class="drawer-toolbar">
+      <button id="btn-toggle-all-sections" class="btn btn-xs" type="button" data-i18n="menuCollapseAll">Свернуть все</button>
+      <label class="accordion-mode-label">
+        <input id="toggle-accordion-mode" type="checkbox" />
+        <span data-i18n="menuAccordionMode">Режим аккордеона</span>
+      </label>
+    </div>
+
+    <div id="status-banner" class="status-banner hidden" role="status"></div>
+
+    <div class="drawer-scroll">
+      <!-- 1. Wallpaper Library -->
+      <section class="panel-section accordion-item is-open" data-section-id="library">
+        <button class="accordion-header" type="button" aria-expanded="true" aria-controls="sec-body-library">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🖼</span>
+            <span class="accordion-label" data-i18n="secLibraryTitle">Библиотека обоев</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-library" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div class="accordion-inner-content">
+              <div class="library-controls">
+                <div class="segmented" role="group" aria-label="Filter">
+                  <button class="seg-btn active" data-filter="all" type="button" data-i18n="filterAll">Все</button>
+                  <button class="seg-btn" data-filter="web" type="button">Web</button>
+                  <button class="seg-btn" data-filter="video" type="button">Video</button>
+                  <button class="seg-btn" data-filter="scene" type="button">Scene</button>
+                </div>
+                <input
+                  id="search-input"
+                  class="search-input"
+                  type="search"
+                  data-i18n-placeholder="searchPlaceholder"
+                  placeholder="Поиск по названию или тегам..."
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="library-meta-row">
+                <div class="library-stats">
+                  <div id="library-count" class="library-meta"></div>
+                  <div id="library-storage" class="library-storage"></div>
+                </div>
+                <div class="library-actions">
+                  <button id="btn-purge-orphans" class="btn-clear-lite" type="button" data-i18n="btnPurgeOrphans" data-i18n-title="btnPurgeOrphansTitle" title="Удалить осиротевшие ассеты из IndexedDB">
+                    🧹 Кэш
+                  </button>
+                  <button id="btn-clear-library" class="btn-clear hidden" type="button" data-i18n="btnClear" data-i18n-title="btnClearTitle" title="Удалить все импортированные обои (останется только встроенный фон Aurora)">
+                    🗑 Очистить
+                  </button>
+                </div>
+              </div>
+              <div id="library-grid" class="library-grid"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Import Wallpapers -->
+      <section class="panel-section accordion-item is-open" data-section-id="import">
+        <button class="accordion-header" type="button" aria-expanded="true" aria-controls="sec-body-import">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">📦</span>
+            <span class="accordion-label" data-i18n="secImportTitle">Импорт обоев</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge">ALL / DIR</span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-import" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div class="accordion-inner-content">
+              <div class="import-actions">
+                <button id="btn-import-folder" class="btn btn-primary" type="button" data-i18n="btnImportFolder">
+                  📁 Папка Wallpaper Engine
+                </button>
+                <button id="btn-import-zip" class="btn btn-secondary" type="button" data-i18n="btnImportZip">
+                  📦 Добавить файл / архив
+                </button>
+                <input id="input-folder" type="file" webkitdirectory multiple hidden />
+                <input id="input-zip" type="file" multiple hidden />
+              </div>
+
+              <div id="drawer-dropzone" class="dropzone" tabindex="0">
+                <span data-i18n="dropzoneBefore">Перетащите сюда </span><strong>.zip / .rar / .7z / .mp4</strong><span data-i18n="dropzoneAfter"> или любые файлы/папку (например, с VSTHEMES.ORG).</span>
+                <div class="dropzone-path">
+                  <span data-i18n="dropzoneWorkshopLabel">Для скачанных обоев Steam Workshop выберите папку:</span><br />
+                  <code>...\SteamLibrary\steamapps\workshop\content\431960</code>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Active Wallpaper Settings -->
+      <section class="panel-section accordion-item is-open hidden" data-section-id="contextual">
+        <button class="accordion-header" type="button" aria-expanded="true" aria-controls="sec-body-contextual">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🎚</span>
+            <span class="accordion-label" data-i18n="secContextualTitle">Настройки текущих обоев</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-contextual" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="contextual-settings" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Music / Now Playing Widget -->
+      <section class="panel-section accordion-item" data-section-id="mediaWidget">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-media-widget">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🎵</span>
+            <span class="accordion-label" data-i18n="secMediaWidgetTitle">Мини-плеер (вкладки)</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-media-widget" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="media-widget-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Test Track / Web Media Sync -->
+      <section class="panel-section accordion-item" data-section-id="mediaSync">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-media-sync">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">💿</span>
+            <span class="accordion-label" data-i18n="secMediaSyncTitle">Тестовый трек (демо)</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-media-sync" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="media-sync-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Search Bar Widget -->
+      <section class="panel-section accordion-item" data-section-id="searchWidget">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-search-widget">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🔍</span>
+            <span class="accordion-label" data-i18n="secSearchWidgetTitle">Строка поиска</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-search-widget" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="search-widget-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Pinned Sites Widget -->
+      <section class="panel-section accordion-item" data-section-id="pinsWidget">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-pins-widget">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">📌</span>
+            <span class="accordion-label" data-i18n="secPinsWidgetTitle">Закреплённые сайты</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-pins-widget" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="pins-widget-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. Yandex Browser New Tab -->
+      <section class="panel-section accordion-item" data-section-id="chromeTheme">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-chrome-theme">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🧭</span>
+            <span class="accordion-label" data-i18n="secChromeThemeTitle">Новая вкладка (Яндекс)</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-chrome-theme" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="chrome-theme-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. Search Engine Wallpapers -->
+      <section class="panel-section accordion-item" data-section-id="searchTheme">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-search-theme">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🌐</span>
+            <span class="accordion-label" data-i18n="secSearchThemeTitle">Поиск и анти-реклама</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-search-theme" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="search-theme-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 10. Menu Design & Color Customization -->
+      <section class="panel-section accordion-item" data-section-id="menuTheme">
+        <button class="accordion-header" type="button" aria-expanded="false" aria-controls="sec-body-menu-theme">
+          <span class="accordion-title-wrap">
+            <span class="accordion-icon" aria-hidden="true">🎨</span>
+            <span class="accordion-label" data-i18n="secMenuThemeTitle">Оформление и цвета меню</span>
+          </span>
+          <span class="accordion-right">
+            <span class="accordion-badge empty"></span>
+            <span class="accordion-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div id="sec-body-menu-theme" class="accordion-collapse">
+          <div class="accordion-inner">
+            <div id="menu-theme-section" class="accordion-inner-content"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <script src="src/chrome-compat.js"></script>
+  <script src="vendor/jszip.min.js"></script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "WallEngine — Live Wallpapers",
+    "description": "Extension name shown in Yandex Browser Extensions manager."
+  },
+  "extDescription": {
+    "message": "Live wallpapers (Web, Video, 2D Scene) on Yandex Browser New Tab & search engines, plus Yandex Search Promo/Ad blocker, pins (no history) & mini-player.",
+    "description": "Extension summary description."
+  }
+}

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#042f2e"/>
+    </linearGradient>
+    <linearGradient id="wave1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="wave2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <circle cx="92" cy="34" r="14" fill="#38bdf8" opacity="0.25"/>
+  <circle cx="92" cy="34" r="7" fill="#7dd3fc"/>
+  <path d="M12 86 C34 62, 54 98, 76 72 C92 53, 106 66, 116 56 L116 108 C116 113, 112 116, 108 116 L20 116 C15 116, 12 112, 12 108 Z" fill="url(#wave2)"/>
+  <path d="M12 96 C38 74, 58 106, 84 82 C98 70, 108 78, 116 74 L116 108 C116 113, 112 116, 108 116 L20 116 C15 116, 12 112, 12 108 Z" fill="url(#wave1)"/>
+  <rect x="4" y="4" width="120" height="120" rx="25" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+</svg>

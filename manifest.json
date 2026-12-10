@@ -1,0 +1,118 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "version": "1.4.1",
+  "description": "__MSG_extDescription__",
+  "default_locale": "en",
+  "icons": {
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "storage",
+    "scripting",
+    "search",
+    "tabs",
+    "declarativeNetRequest"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "adblock_rules",
+        "enabled": true,
+        "path": "rules-adblock.json"
+      }
+    ]
+  },
+  "host_permissions": [
+    "*://ya.ru/*",
+    "*://*.ya.ru/*",
+    "*://yandex.ru/*",
+    "*://*.yandex.ru/*",
+    "*://yandex.com/*",
+    "*://*.yandex.com/*",
+    "*://*.google.com/*",
+    "*://*.google.ru/*",
+    "*://*.bing.com/*",
+    "*://duckduckgo.com/*",
+    "*://*.duckduckgo.com/*"
+  ],
+  "optional_host_permissions": [
+    "*://*.youtube.com/*",
+    "*://music.youtube.com/*",
+    "*://open.spotify.com/*",
+    "*://*.soundcloud.com/*",
+    "*://vk.com/*",
+    "*://vk.ru/*",
+    "*://*.twitch.tv/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://ya.ru/*",
+        "*://*.ya.ru/*",
+        "*://yandex.ru/*",
+        "*://*.yandex.ru/*",
+        "*://yandex.com/*",
+        "*://*.yandex.com/*",
+        "*://*.google.com/*",
+        "*://*.google.ru/*",
+        "*://*.bing.com/*",
+        "*://duckduckgo.com/*",
+        "*://*.duckduckgo.com/*"
+      ],
+      "js": [
+        "src/yandex-adblock.js",
+        "src/search-overlay.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "action": {
+    "default_title": "__MSG_extName__",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "stage-embed.html",
+        "sandbox.html",
+        "src/chrome-compat.js",
+        "src/stage-embed.js",
+        "src/we-api-shim.js",
+        "src/db.js",
+        "src/web-stage.js",
+        "src/video-stage.js",
+        "src/scene-stage.js"
+      ],
+      "matches": [
+        "*://ya.ru/*",
+        "*://*.ya.ru/*",
+        "*://yandex.ru/*",
+        "*://*.yandex.ru/*",
+        "*://yandex.com/*",
+        "*://*.yandex.com/*",
+        "*://*.google.com/*",
+        "*://*.google.ru/*",
+        "*://*.bing.com/*",
+        "*://duckduckgo.com/*",
+        "*://*.duckduckgo.com/*"
+      ]
+    }
+  ],
+  "sandbox": {
+    "pages": [
+      "sandbox.html"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
+    "sandbox": "sandbox allow-scripts allow-forms allow-modals; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'self' 'unsafe-inline' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self' blob: data:; worker-src 'self' blob: data:;"
+  }
+}
