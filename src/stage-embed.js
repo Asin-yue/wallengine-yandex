@@ -40,9 +40,11 @@ async function loadActiveWallpaper(configOverride = null) {
         volume: 0
       });
     } else if (wp.type === 'scene') {
-      sceneStage.setParallaxEnabled(sceneSettings?.parallaxEnabled ?? true);
-      sceneStage.setParticlesEnabled(sceneSettings?.particlesEnabled ?? true);
-      sceneStage.setHiddenBehavior(sceneSettings?.hiddenBehavior || 'pause');
+      sceneStage.applySettings({
+        ...(sceneSettings || {}),
+        soundMuted: true,
+        soundVolume: 0
+      });
       sceneStage.updateProperties(wp.userProperties || {});
     }
     return;
@@ -79,13 +81,20 @@ async function loadActiveWallpaper(configOverride = null) {
     videoStage.destroy();
     const assets = await getWallpaperAssets(wp.id);
     const assetMap = new Map(assets.map((a) => [a.path, a]));
+    const hasRawScene = assetMap.has('__scene_pkg.pkg') || assets.some((a) => a.path.startsWith('scene_files/'));
     const manifestAsset = assetMap.get(wp.entryFile || '__scene_manifest.json');
-    if (!manifestAsset) return;
-    const manifest = JSON.parse(await manifestAsset.blob.text());
-    sceneStage.setParallaxEnabled(sceneSettings?.parallaxEnabled ?? true);
-    sceneStage.setParticlesEnabled(sceneSettings?.particlesEnabled ?? true);
-    sceneStage.setHiddenBehavior(sceneSettings?.hiddenBehavior || 'pause');
-    await sceneStage.mount(manifest, assetMap, wp.userProperties || {});
+    if (!hasRawScene && !manifestAsset) return;
+    const manifest = !hasRawScene && manifestAsset ? JSON.parse(await manifestAsset.blob.text()) : null;
+    sceneStage.applySettings({
+      ...(sceneSettings || {}),
+      soundMuted: true,
+      soundVolume: 0
+    });
+    await sceneStage.mount(manifest, assetMap, wp.userProperties || {}, {
+      entryFile: wp.entryFile,
+      propertiesSchema: wp.propertiesSchema || null,
+      workshopId: wp.workshopId || null
+    });
   }
 }
 

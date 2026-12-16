@@ -39,8 +39,13 @@ const contextualSettings = document.getElementById('contextual-settings');
 const mediaSyncSection = document.getElementById('media-sync-section');
 const chromeThemeSection = document.getElementById('chrome-theme-section');
 const searchThemeSection = document.getElementById('search-theme-section');
-const filterButtons = Array.from(document.querySelectorAll('.seg-btn'));
+const profileBackupSection = document.getElementById('profile-backup-section');
+const filterButtons = Array.from(document.querySelectorAll('.library-controls .seg-btn'));
 const searchInput = document.getElementById('search-input');
+const librarySortSelect = document.getElementById('library-sort');
+const btnRandomWallpaper = document.getElementById('btn-random-wallpaper');
+const playlistModeSelect = document.getElementById('playlist-mode');
+const playlistSourceSelect = document.getElementById('playlist-source');
 const libraryCount = document.getElementById('library-count');
 const libraryStorage = document.getElementById('library-storage');
 const btnPurgeOrphans = document.getElementById('btn-purge-orphans');
@@ -53,8 +58,14 @@ const thumbUrlPool = new ObjectUrlPool();
 const appState = {
   wallpapers: [],
   activeId: null,
-  filterMode: 'all', // 'all' | 'web' | 'video'
+  filterMode: 'all', // 'all' | 'fav' | 'web' | 'video' | 'scene'
+  sortMode: 'favorites', // 'favorites' | 'newest' | 'title' | 'type'
   searchQuery: '',
+  playlistSettings: {
+    mode: 'off', // 'off' | 'newtab' | '15' | '30' | '60'
+    source: 'all', // 'all' | 'fav' | 'filter'
+    lastRotatedAt: 0
+  },
   webSettings: {
     interactive: true,
     hiddenBehavior: 'pause',
@@ -71,6 +82,15 @@ const appState = {
   sceneSettings: {
     parallaxEnabled: true,
     particlesEnabled: true,
+    particlesQuality: 'high',
+    postProcessing: 'high',
+    antiAliasing: 'off',
+    fitMode: 'cover',
+    fpsLimit: 60,
+    renderScale: 0,
+    bakeCache: true,
+    soundMuted: true,
+    soundVolume: 0.5,
     hiddenBehavior: 'pause'
   },
   chromeThemeSettings: { ...DEFAULT_CHROME_THEME_SETTINGS },
@@ -93,6 +113,7 @@ const webStage = new WebStage(stageContainer, () => {
 const sceneStage = new SceneStage(stageContainer);
 const audioEngine = new AudioEngine((frame) => {
   webStage.sendAudioFrame(frame);
+  sceneStage.sendAudioFrame(frame);
 });
 const videoStage = new VideoStage(stageContainer, () => {
   const activeWp = getActiveWallpaper();
@@ -221,21 +242,25 @@ async function activateWallpaper(id) {
     await videoStage.setAutoPauseOnHidden(appState.videoSettings.autoPauseOnHidden);
     await videoStage.mount(asset.blob, appState.videoSettings);
   } else if (wp.type === 'scene') {
-    await audioEngine.setMode('off');
     webStage.destroy();
     videoStage.destroy();
     const assets = await getWallpaperAssets(wp.id);
     const assetMap = new Map(assets.map((a) => [a.path, a]));
+    const hasRawScene = assetMap.has('__scene_pkg.pkg') || assets.some((a) => a.path.startsWith('scene_files/'));
     const manifestAsset = assetMap.get(wp.entryFile || '__scene_manifest.json');
-    if (!manifestAsset) {
+    if (!hasRawScene && !manifestAsset) {
       showStatus(t('sceneNotFound', { title: wp.title }), 'error');
       return;
     }
-    const manifest = JSON.parse(await manifestAsset.blob.text());
-    sceneStage.setParallaxEnabled(appState.sceneSettings.parallaxEnabled);
-    sceneStage.setParticlesEnabled(appState.sceneSettings.particlesEnabled);
-    sceneStage.setHiddenBehavior(appState.sceneSettings.hiddenBehavior);
-    await sceneStage.mount(manifest, assetMap, wp.userProperties || {});
+    const manifest = !hasRawScene && manifestAsset ? JSON.parse(await manifestAsset.blob.text()) : null;
+    sceneStage.applySettings(appState.sceneSettings);
+    await sceneStage.mount(manifest, assetMap, wp.userProperties || {}, {
+      entryFile: wp.entryFile,
+      propertiesSchema: wp.propertiesSchema || null,
+      workshopId: wp.workshopId || null
+    });
+    syncSceneMediaFromLatest();
+    await applyAudioSource(appState.webSettings.audioSource || 'off');
   }
 
   renderContextualSettings();
@@ -273,6 +298,36 @@ function hexToWeColor(hex) {
   const g = (parseInt(m[2], 16) / 255).toFixed(3);
   const b = (parseInt(m[3], 16) / 255).toFixed(3);
   return `${r} ${g} ${b}`;
+}
+
+function makeSelectRow(label, options, currentVal, onChange) {
+  const row = document.createElement('div');
+  row.className = 'setting-row';
+  const lbl = document.createElement('label');
+  lbl.textContent = label;
+  const sel = document.createElement('select');
+  sel.className = 'control-select';
+  const curStr = String(currentVal);
+  for (const [val, text] of options) {
+    const opt = document.createElement('option');
+    opt.value = String(val);
+    opt.textContent = text;
+    if (String(val) === curStr) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  sel.addEventListener('change', () => onChange(sel.value));
+  row.append(lbl, sel);
+  return row;
+}
+
+async function updateSceneSetting(patch) {
+  appState.sceneSettings = { ...appState.sceneSettings, ...patch };
+  if ('particlesQuality' in patch) {
+    appState.sceneSettings.particlesEnabled = patch.particlesQuality !== 'off';
+  }
+  sceneStage.applySettings(patch);
+  await setSetting('sceneSettings', appState.sceneSettings);
+  scheduleSearchSettingsSync(true);
 }
 
 function renderContextualSettings() {
@@ -365,82 +420,7 @@ function renderContextualSettings() {
     btnRow.append(pauseBtn, reloadBtn);
     card.appendChild(btnRow);
 
-    // Audio visualizer source selector
-    const audioRow = document.createElement('div');
-    audioRow.className = 'setting-row';
-    const audioLbl = document.createElement('label');
-    audioLbl.textContent = t('audioVisualizer');
-    const audioSel = document.createElement('select');
-    audioSel.className = 'control-select';
-    for (const [val, lbl] of [
-      ['off', t('audioOff')],
-      ['demo', t('audioDemo')],
-      ['mic', t('audioMic')]
-    ]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = lbl;
-      if ((appState.webSettings.audioSource || 'off') === val) opt.selected = true;
-      audioSel.appendChild(opt);
-    }
-    audioSel.addEventListener('change', async () => {
-      appState.webSettings.audioSource = audioSel.value;
-      await setSetting('webSettings', appState.webSettings);
-      const res = await applyAudioSource(audioSel.value);
-      if (res && !res.ok && res.error) {
-        showStatus(t('audioErrSource', { msg: res.error }), 'warn');
-      }
-      renderContextualSettings();
-    });
-    audioRow.append(audioLbl, audioSel);
-    card.appendChild(audioRow);
-
-    if (appState.webSettings.audioSource === 'mic') {
-      const devRow = document.createElement('div');
-      devRow.className = 'setting-row';
-      const devLbl = document.createElement('label');
-      devLbl.textContent = t('audioDeviceLabel');
-      const devSel = document.createElement('select');
-      devSel.className = 'control-select';
-      const defOpt = document.createElement('option');
-      defOpt.value = '';
-      defOpt.textContent = t('audioDeviceDefault');
-      devSel.appendChild(defOpt);
-      devSel.addEventListener('change', async () => {
-        appState.webSettings.audioDeviceId = devSel.value;
-        await setSetting('webSettings', appState.webSettings);
-        const res = await applyAudioSource('mic');
-        if (res && !res.ok && res.error) {
-          showStatus(t('audioErrInput', { msg: res.error }), 'warn');
-        }
-      });
-      devRow.append(devLbl, devSel);
-      card.appendChild(devRow);
-
-      audioEngine.listInputs().then((inputs) => {
-        if (!devSel.isConnected) return;
-        for (const item of inputs) {
-          if (!item.deviceId) continue;
-          const opt = document.createElement('option');
-          opt.value = item.deviceId;
-          opt.textContent = item.label;
-          if (appState.webSettings.audioDeviceId === item.deviceId) opt.selected = true;
-          devSel.appendChild(opt);
-        }
-      });
-    }
-
-    if (wp.supportsAudio || webStage.hasAudioListener) {
-      const audioHint = document.createElement('div');
-      audioHint.className = 'setting-hint';
-      audioHint.textContent =
-        appState.webSettings.audioSource === 'mic'
-          ? t('audioHintMic')
-          : appState.webSettings.audioSource === 'demo'
-          ? t('audioHintDemo')
-          : t('audioHintOff');
-      card.appendChild(audioHint);
-    }
+    appendAudioVisualizerControls(card, wp);
 
     // Dynamic Wallpaper Engine project.json properties
     if (wp.propertiesSchema && Object.keys(wp.propertiesSchema).length > 0) {
@@ -573,56 +553,7 @@ function renderContextualSettings() {
       )
     );
   } else if (wp.type === 'scene') {
-    card.appendChild(
-      makeCheckboxRow(
-        t('sceneParallax'),
-        appState.sceneSettings.parallaxEnabled,
-        async (checked) => {
-          appState.sceneSettings.parallaxEnabled = checked;
-          sceneStage.setParallaxEnabled(checked);
-          await setSetting('sceneSettings', appState.sceneSettings);
-          scheduleSearchSettingsSync(true);
-        }
-      )
-    );
-    card.appendChild(
-      makeCheckboxRow(
-        t('sceneParticles'),
-        appState.sceneSettings.particlesEnabled,
-        async (checked) => {
-          appState.sceneSettings.particlesEnabled = checked;
-          sceneStage.setParticlesEnabled(checked);
-          await setSetting('sceneSettings', appState.sceneSettings);
-          scheduleSearchSettingsSync(true);
-        }
-      )
-    );
-
-    const visRow = document.createElement('div');
-    visRow.className = 'setting-row';
-    const visLabel = document.createElement('label');
-    visLabel.textContent = t('hiddenBehavior');
-    const visSelect = document.createElement('select');
-    visSelect.className = 'control-select';
-    for (const [val, label] of [
-      ['pause', t('hiddenPause')],
-      ['unload', t('hiddenUnload')],
-      ['keep', t('hiddenKeep')]
-    ]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
-      if (appState.sceneSettings.hiddenBehavior === val) opt.selected = true;
-      visSelect.appendChild(opt);
-    }
-    visSelect.addEventListener('change', async () => {
-      appState.sceneSettings.hiddenBehavior = visSelect.value;
-      sceneStage.setHiddenBehavior(visSelect.value);
-      await setSetting('sceneSettings', appState.sceneSettings);
-      scheduleSearchSettingsSync(true);
-    });
-    visRow.append(visLabel, visSelect);
-    card.appendChild(visRow);
+    const sc = appState.sceneSettings;
 
     const btnRow = document.createElement('div');
     btnRow.className = 'btn-row';
@@ -634,21 +565,241 @@ function renderContextualSettings() {
       sceneStage.setManualPaused(!sceneStage.manualPaused);
       pauseBtn.textContent = sceneStage.manualPaused ? t('btnResume') : t('btnPause');
     });
-    btnRow.appendChild(pauseBtn);
+
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'btn btn-sm';
+    muteBtn.textContent = sc.soundMuted ? t('videoMuted') : t('videoSoundOn');
+    muteBtn.addEventListener('click', async () => {
+      const nextMuted = !appState.sceneSettings.soundMuted;
+      await updateSceneSetting({ soundMuted: nextMuted });
+      muteBtn.textContent = nextMuted ? t('videoMuted') : t('videoSoundOn');
+    });
+
+    btnRow.append(pauseBtn, muteBtn);
     card.appendChild(btnRow);
+
+    const volCol = document.createElement('div');
+    volCol.className = 'setting-col';
+    const volLabel = document.createElement('label');
+    const volName = document.createElement('span');
+    volName.textContent = t('sceneSoundVolume');
+    const volVal = document.createElement('span');
+    volVal.textContent = `${Math.round((sc.soundVolume ?? 0.5) * 100)}%`;
+    volLabel.append(volName, volVal);
+
+    const volRange = document.createElement('input');
+    volRange.type = 'range';
+    volRange.min = '0';
+    volRange.max = '1';
+    volRange.step = '0.02';
+    volRange.value = String(sc.soundVolume ?? 0.5);
+    volRange.addEventListener('input', async () => {
+      const v = Number(volRange.value);
+      const patch = { soundVolume: v };
+      if (v > 0 && appState.sceneSettings.soundMuted) {
+        patch.soundMuted = false;
+        muteBtn.textContent = t('videoSoundOn');
+      }
+      volVal.textContent = `${Math.round(v * 100)}%`;
+      await updateSceneSetting(patch);
+    });
+    volCol.append(volLabel, volRange);
+    card.appendChild(volCol);
+
+    card.appendChild(
+      makeCheckboxRow(
+        t('sceneParallax'),
+        sc.parallaxEnabled,
+        (checked) => updateSceneSetting({ parallaxEnabled: checked })
+      )
+    );
+    card.appendChild(
+      makeCheckboxRow(
+        t('sceneBakeCache'),
+        sc.bakeCache !== false,
+        (checked) => updateSceneSetting({ bakeCache: checked })
+      )
+    );
+
+    const qualityOpts = [
+      ['high', t('sceneQualHigh')],
+      ['medium', t('sceneQualMedium')],
+      ['low', t('sceneQualLow')],
+      ['off', t('sceneQualOff')]
+    ];
+
+    card.appendChild(
+      makeSelectRow(
+        t('sceneFit'),
+        [
+          ['cover', t('videoFitCover')],
+          ['contain', t('videoFitContain')],
+          ['stretch', t('sceneFitStretch')]
+        ],
+        sc.fitMode || 'cover',
+        (val) => updateSceneSetting({ fitMode: val })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('sceneFps'),
+        [
+          ['30', '30 FPS'],
+          ['60', '60 FPS'],
+          ['120', '120 FPS']
+        ],
+        sc.fpsLimit || 60,
+        (val) => updateSceneSetting({ fpsLimit: Number(val) || 60 })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('sceneParticlesQuality'),
+        qualityOpts,
+        sc.particlesQuality || (sc.particlesEnabled === false ? 'off' : 'high'),
+        (val) => updateSceneSetting({ particlesQuality: val })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('scenePostProcessing'),
+        qualityOpts,
+        sc.postProcessing || 'high',
+        (val) => updateSceneSetting({ postProcessing: val })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('sceneAA'),
+        [
+          ['off', t('sceneAaOff')],
+          ['fxaa', t('sceneAaFxaa')],
+          ['msaa2', t('sceneAaMsaa2')],
+          ['msaa4', t('sceneAaMsaa4')]
+        ],
+        sc.antiAliasing || 'off',
+        (val) => updateSceneSetting({ antiAliasing: val })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('sceneRenderScale'),
+        [
+          ['0', t('sceneRenderAuto')],
+          ['1', '100% (1.0x)'],
+          ['0.75', '75% (0.75x)'],
+          ['0.5', '50% (0.5x)']
+        ],
+        sc.renderScale ?? 0,
+        (val) => updateSceneSetting({ renderScale: Number(val) || 0 })
+      )
+    );
+    card.appendChild(
+      makeSelectRow(
+        t('hiddenBehavior'),
+        [
+          ['pause', t('hiddenPause')],
+          ['unload', t('hiddenUnload')],
+          ['keep', t('hiddenKeep')]
+        ],
+        sc.hiddenBehavior || 'pause',
+        (val) => updateSceneSetting({ hiddenBehavior: val })
+      )
+    );
+
+    appendAudioVisualizerControls(card, wp);
 
     const hint = document.createElement('div');
     hint.className = 'scene-alert';
     hint.textContent = t('sceneAlert');
     card.appendChild(hint);
 
-    const boundKeys = sceneStage.getBoundPropertyKeys();
+    const boundKeys = sceneStage.getBoundPropertyKeys(wp.propertiesSchema || null);
     if (boundKeys.size > 0 && wp.propertiesSchema) {
       card.appendChild(buildWePropertiesControls(wp, boundKeys));
     }
   }
 
   contextualSettings.appendChild(card);
+}
+
+function appendAudioVisualizerControls(card, wp) {
+  const audioRow = document.createElement('div');
+  audioRow.className = 'setting-row';
+  const audioLbl = document.createElement('label');
+  audioLbl.textContent = t('audioVisualizer');
+  const audioSel = document.createElement('select');
+  audioSel.className = 'control-select';
+  for (const [val, lbl] of [
+    ['off', t('audioOff')],
+    ['demo', t('audioDemo')],
+    ['mic', t('audioMic')]
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = lbl;
+    if ((appState.webSettings.audioSource || 'off') === val) opt.selected = true;
+    audioSel.appendChild(opt);
+  }
+  audioSel.addEventListener('change', async () => {
+    appState.webSettings.audioSource = audioSel.value;
+    await setSetting('webSettings', appState.webSettings);
+    const res = await applyAudioSource(audioSel.value);
+    if (res && !res.ok && res.error) {
+      showStatus(t('audioErrSource', { msg: res.error }), 'warn');
+    }
+    renderContextualSettings();
+  });
+  audioRow.append(audioLbl, audioSel);
+  card.appendChild(audioRow);
+
+  if (appState.webSettings.audioSource === 'mic') {
+    const devRow = document.createElement('div');
+    devRow.className = 'setting-row';
+    const devLbl = document.createElement('label');
+    devLbl.textContent = t('audioDeviceLabel');
+    const devSel = document.createElement('select');
+    devSel.className = 'control-select';
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = t('audioDeviceDefault');
+    devSel.appendChild(defOpt);
+    devSel.addEventListener('change', async () => {
+      appState.webSettings.audioDeviceId = devSel.value;
+      await setSetting('webSettings', appState.webSettings);
+      const res = await applyAudioSource('mic');
+      if (res && !res.ok && res.error) {
+        showStatus(t('audioErrInput', { msg: res.error }), 'warn');
+      }
+    });
+    devRow.append(devLbl, devSel);
+    card.appendChild(devRow);
+
+    audioEngine.listInputs().then((inputs) => {
+      if (!devSel.isConnected) return;
+      for (const item of inputs) {
+        if (!item.deviceId) continue;
+        const opt = document.createElement('option');
+        opt.value = item.deviceId;
+        opt.textContent = item.label;
+        if (appState.webSettings.audioDeviceId === item.deviceId) opt.selected = true;
+        devSel.appendChild(opt);
+      }
+    });
+  }
+
+  if (wp.type === 'scene' || wp.supportsAudio || webStage.hasAudioListener) {
+    const audioHint = document.createElement('div');
+    audioHint.className = 'setting-hint';
+    audioHint.textContent =
+      appState.webSettings.audioSource === 'mic'
+        ? t('audioHintMic')
+        : appState.webSettings.audioSource === 'demo'
+        ? t('audioHintDemo')
+        : t('audioHintOff');
+    card.appendChild(audioHint);
+  }
 }
 
 function makeCheckboxRow(text, initialChecked, onChange) {
@@ -812,18 +963,44 @@ function buildWePropertiesControls(wp, allowedKeys = null) {
   return frag;
 }
 
+function sortWallpapers(list, mode) {
+  const arr = list.slice();
+  const byTitle = (a, b) => String(a.title || '').localeCompare(String(b.title || ''));
+  const byNewest = (a, b) => {
+    const ta = Number(b.importedAt || b.createdAt || 0) - Number(a.importedAt || a.createdAt || 0);
+    return ta !== 0 ? ta : byTitle(a, b);
+  };
+  if (mode === 'title') return arr.sort(byTitle);
+  if (mode === 'type') {
+    return arr.sort((a, b) => String(a.type || '').localeCompare(String(b.type || '')) || byTitle(a, b));
+  }
+  if (mode === 'newest') return arr.sort(byNewest);
+  return arr.sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) || byNewest(a, b));
+}
+
+function filterWallpapersByMode(list, mode, queryText = '') {
+  const q = String(queryText || '').trim().toLowerCase();
+  return list.filter((wp) => {
+    if (mode === 'fav') {
+      if (!wp.favorite) return false;
+    } else if (mode !== 'all' && wp.type !== mode) {
+      return false;
+    }
+    if (!q) return true;
+    const inTitle = (wp.title || '').toLowerCase().includes(q);
+    const inTags = (wp.tags || []).some((tg) => String(tg).toLowerCase().includes(q));
+    return inTitle || inTags;
+  });
+}
+
 async function renderLibrary() {
   thumbUrlPool.revokeAll();
   libraryGrid.replaceChildren();
 
-  const q = appState.searchQuery.trim().toLowerCase();
-  const filtered = appState.wallpapers.filter((wp) => {
-    if (appState.filterMode !== 'all' && wp.type !== appState.filterMode) return false;
-    if (!q) return true;
-    const inTitle = (wp.title || '').toLowerCase().includes(q);
-    const inTags = (wp.tags || []).some((t) => t.toLowerCase().includes(q));
-    return inTitle || inTags;
-  });
+  const filtered = sortWallpapers(
+    filterWallpapersByMode(appState.wallpapers, appState.filterMode, appState.searchQuery),
+    appState.sortMode
+  );
 
   const webTotal = appState.wallpapers.filter((w) => w.type === 'web').length;
   const videoTotal = appState.wallpapers.filter((w) => w.type === 'video').length;
@@ -886,6 +1063,19 @@ async function renderLibrary() {
     }
     thumbWrap.appendChild(badge);
 
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = 'wp-fav' + (wp.favorite ? ' active' : '') + (wp.isBuiltIn ? ' built-in-pos' : '');
+    favBtn.title = wp.favorite ? t('favRemoveTitle') : t('favAddTitle');
+    favBtn.textContent = wp.favorite ? '★' : '☆';
+    favBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      wp.favorite = !wp.favorite;
+      await updateWallpaper(wp.id, { favorite: wp.favorite });
+      await renderLibrary();
+    });
+    thumbWrap.appendChild(favBtn);
+
     if (!wp.isBuiltIn) {
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
@@ -913,6 +1103,28 @@ async function renderLibrary() {
       subwarn.textContent = t('sceneSubwarn');
       subwarn.title = t('sceneSubwarnTitle');
       info.appendChild(subwarn);
+    }
+
+    if (Array.isArray(wp.tags) && wp.tags.length > 0) {
+      const tagsWrap = document.createElement('div');
+      tagsWrap.className = 'wp-tags';
+      for (const rawTag of wp.tags.slice(0, 3)) {
+        const tag = String(rawTag || '').trim();
+        if (!tag) continue;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'wp-tag-chip';
+        chip.textContent = `#${tag}`;
+        chip.title = t('tagFilterTitle', { tag });
+        chip.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (searchInput) searchInput.value = tag;
+          appState.searchQuery = tag;
+          renderLibrary();
+        });
+        tagsWrap.appendChild(chip);
+      }
+      if (tagsWrap.childElementCount > 0) info.appendChild(tagsWrap);
     }
 
     card.append(thumbWrap, info);
@@ -1061,6 +1273,58 @@ let latestBrowserMedia = null;
 let lastComputedThumbSrc = '';
 let lastComputedThumbObj = null;
 
+let lastSceneTrackSig = '';
+let sceneTrackCounter = 0;
+
+function syncSceneMediaFromLatest() {
+  const props = latestMediaState.properties;
+  const playback = latestMediaState.playback;
+  const thumb = latestMediaState.thumbnail;
+  const tl = latestMediaState.timeline;
+  const hasMedia = Boolean(props?.title) && Number(playback?.state ?? 0) !== 0;
+  if (!hasMedia) {
+    lastSceneTrackSig = '';
+    sceneStage.setMediaState({ hasMedia: false });
+    return;
+  }
+  const sig = `${props.title || ''}\n${props.artist || ''}`;
+  if (sig !== lastSceneTrackSig) {
+    lastSceneTrackSig = sig;
+    sceneTrackCounter++;
+  }
+  sceneStage.setMediaState({
+    hasMedia: true,
+    state: Number(playback?.state ?? 1),
+    title: props.title || '',
+    artist: props.artist || '',
+    album: props.albumTitle || '',
+    albumArtist: props.albumArtist || props.artist || '',
+    position: Number(tl?.position) || 0,
+    duration: Number(tl?.duration) || 0,
+    thumbnail: thumb?.thumbnail || '',
+    primaryColor: thumb?.primaryColor,
+    secondaryColor: thumb?.secondaryColor,
+    tertiaryColor: thumb?.tertiaryColor,
+    textColor: thumb?.textColor,
+    highContrastColor: thumb?.highContrastColor,
+    trackIndex: sceneTrackCounter
+  });
+}
+
+sceneStage.setMediaControls({
+  playPause: () => handleWidgetMediaControl('toggle', null, demoTrackState.active ? buildDemoWidgetSnap() : latestBrowserMedia),
+  play: () => {
+    const snap = demoTrackState.active ? buildDemoWidgetSnap() : latestBrowserMedia;
+    if (snap && Number(snap.state) !== 1) handleWidgetMediaControl('toggle', null, snap);
+  },
+  pause: () => {
+    const snap = demoTrackState.active ? buildDemoWidgetSnap() : latestBrowserMedia;
+    if (snap && Number(snap.state) === 1) handleWidgetMediaControl('toggle', null, snap);
+  },
+  skipNext: () => handleWidgetMediaControl('next', null, demoTrackState.active ? buildDemoWidgetSnap() : latestBrowserMedia),
+  skipPrevious: () => handleWidgetMediaControl('prev', null, demoTrackState.active ? buildDemoWidgetSnap() : latestBrowserMedia)
+});
+
 async function applyBrowserMediaSnapshot(snap) {
   latestBrowserMedia = snap && snap.title ? { ...snap } : null;
   if (demoTrackState.active) return;
@@ -1073,6 +1337,7 @@ async function applyBrowserMediaSnapshot(snap) {
       latestMediaState.playback = stopped;
       webStage.sendMediaPlayback(stopped);
     }
+    syncSceneMediaFromLatest();
     return;
   }
 
@@ -1116,6 +1381,7 @@ async function applyBrowserMediaSnapshot(snap) {
   if (lastComputedThumbObj) webStage.sendMediaThumbnail(lastComputedThumbObj);
   if (playbackChanged) webStage.sendMediaPlayback(nextPlayback);
   webStage.sendMediaTimeline(nextTimeline);
+  syncSceneMediaFromLatest();
 }
 
 function buildDemoWidgetSnap() {
@@ -1141,12 +1407,14 @@ function handleWidgetMediaControl(action, value, snap) {
       const playback = { state: demoTrackState.paused ? 2 : 1 };
       latestMediaState.playback = playback;
       webStage.sendMediaPlayback(playback);
+      syncSceneMediaFromLatest();
       widgetsController.setMediaState(buildDemoWidgetSnap());
     } else if (action === 'seek') {
       demoTrackState.pos = Math.max(0, Math.min(demoTrackState.duration, Number(value) || 0));
       const tl = { position: demoTrackState.pos, duration: demoTrackState.duration };
       latestMediaState.timeline = tl;
       webStage.sendMediaTimeline(tl);
+      syncSceneMediaFromLatest();
       widgetsController.setMediaState(buildDemoWidgetSnap());
     }
     return;
@@ -1273,6 +1541,7 @@ function replayLatestMediaToStage() {
   if (latestMediaState.thumbnail) webStage.sendMediaThumbnail(latestMediaState.thumbnail);
   if (latestMediaState.playback) webStage.sendMediaPlayback(latestMediaState.playback);
   if (latestMediaState.timeline) webStage.sendMediaTimeline(latestMediaState.timeline);
+  syncSceneMediaFromLatest();
 }
 
 function createDemoCoverDataUrl() {
@@ -1309,6 +1578,7 @@ function stopDemoTrack(sendStop = true) {
     const stopped = { state: 0 };
     latestMediaState.playback = stopped;
     webStage.sendMediaPlayback(stopped);
+    syncSceneMediaFromLatest();
     widgetsController.setMediaState(latestBrowserMedia);
     drawerUi.setSectionBadge('mediaSync', '');
   }
@@ -1357,18 +1627,19 @@ async function startDemoTrack() {
     const tl = { position: demoTrackState.pos, duration: demoTrackState.duration };
     latestMediaState.timeline = tl;
     webStage.sendMediaTimeline(tl);
+    syncSceneMediaFromLatest();
   }, 1000);
 }
 
 async function applyAudioSource(source) {
   const wp = getActiveWallpaper();
-  const isWeb = wp?.type === 'web';
-  const isVisibleWeb = isWeb && document.visibilityState === 'visible';
-  audioEngine.setPaused(!isVisibleWeb);
-  if (!isWeb) {
+  const isAudioStage = wp?.type === 'web' || wp?.type === 'scene';
+  const isVisibleStage = isAudioStage && document.visibilityState === 'visible';
+  audioEngine.setPaused(!isVisibleStage);
+  if (!isAudioStage) {
     return audioEngine.setMode('off');
   }
-  const wantsAudio = Boolean(wp.supportsAudio || webStage.hasAudioListener);
+  const wantsAudio = wp.type === 'scene' || Boolean(wp.supportsAudio || webStage.hasAudioListener);
   if (source !== 'mic' && !wantsAudio) {
     return audioEngine.setMode('off');
   }
@@ -1776,6 +2047,250 @@ function closeDrawer() {
   drawer.classList.add('hidden');
 }
 
+function getPlaylistPool() {
+  const src = appState.playlistSettings?.source || 'all';
+  if (src === 'fav') {
+    return appState.wallpapers.filter((w) => Boolean(w.favorite));
+  }
+  if (src === 'filter') {
+    return filterWallpapersByMode(appState.wallpapers, appState.filterMode, appState.searchQuery);
+  }
+  return appState.wallpapers;
+}
+
+function pickRandomWallpaperFromPool(pool, excludeId) {
+  if (!Array.isArray(pool) || pool.length === 0) return null;
+  const candidates = pool.length > 1 && excludeId ? pool.filter((w) => w.id !== excludeId) : pool;
+  const list = candidates.length > 0 ? candidates : pool;
+  return list[Math.floor(Math.random() * list.length)] || null;
+}
+
+let playlistIntervalId = null;
+
+async function rotateWallpaper({ quiet = false } = {}) {
+  const pool = getPlaylistPool();
+  const next = pickRandomWallpaperFromPool(pool, appState.activeId);
+  if (!next) {
+    if (!quiet) showStatus(t('playlistEmptyPool'), 'warn');
+    return;
+  }
+  appState.playlistSettings.lastRotatedAt = Date.now();
+  await setSetting('playlistSettings', appState.playlistSettings);
+  await activateWallpaper(next.id);
+}
+
+function syncPlaylistTimer() {
+  if (playlistIntervalId !== null) {
+    clearInterval(playlistIntervalId);
+    playlistIntervalId = null;
+  }
+  const mins = Number(appState.playlistSettings?.mode);
+  if (!Number.isFinite(mins) || mins <= 0) return;
+  const intervalMs = mins * 60 * 1000;
+  playlistIntervalId = setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    const last = Number(appState.playlistSettings?.lastRotatedAt) || 0;
+    if (Date.now() - last >= intervalMs) {
+      rotateWallpaper({ quiet: true }).catch(() => {});
+    }
+  }, 30000);
+}
+
+function syncLibraryControlValues() {
+  if (librarySortSelect) librarySortSelect.value = appState.sortMode || 'favorites';
+  if (playlistModeSelect) playlistModeSelect.value = appState.playlistSettings?.mode || 'off';
+  if (playlistSourceSelect) playlistSourceSelect.value = appState.playlistSettings?.source || 'all';
+}
+
+function renderProfileBackupSection() {
+  if (!profileBackupSection) return;
+  profileBackupSection.replaceChildren();
+
+  const card = document.createElement('div');
+  card.className = 'settings-card';
+
+  const heading = document.createElement('div');
+  heading.className = 'setting-row';
+  const lbl = document.createElement('label');
+  lbl.textContent = t('profileBackupTitle');
+  heading.appendChild(lbl);
+  card.appendChild(heading);
+
+  const hint = document.createElement('div');
+  hint.className = 'setting-hint';
+  hint.textContent = t('profileBackupHint');
+  card.appendChild(hint);
+
+  const btnRow = document.createElement('div');
+  btnRow.className = 'btn-row';
+
+  const exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.className = 'btn btn-sm';
+  exportBtn.textContent = t('profileExportBtn');
+  exportBtn.addEventListener('click', exportProfileToFile);
+
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'btn btn-sm';
+  importBtn.textContent = t('profileImportBtn');
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.json,application/json';
+  fileInput.hidden = true;
+  importBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (f) await importProfileFromFile(f);
+  });
+
+  btnRow.append(exportBtn, importBtn, fileInput);
+  card.appendChild(btnRow);
+  profileBackupSection.appendChild(card);
+}
+
+async function exportProfileToFile() {
+  const active = getActiveWallpaper();
+  const payload = {
+    app: 'WallEngine',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    settings: {
+      uiLang: await getSetting('uiLang', 'auto'),
+      filterMode: appState.filterMode,
+      librarySort: appState.sortMode,
+      webSettings: appState.webSettings,
+      videoSettings: appState.videoSettings,
+      sceneSettings: appState.sceneSettings,
+      chromeThemeSettings: appState.chromeThemeSettings,
+      searchSettings: appState.searchSettings,
+      playlistSettings: appState.playlistSettings,
+      activeWallpaperId: appState.activeId,
+      activeWallpaperTitle: active?.title || ''
+    },
+    ...drawerUi.exportState(),
+    ...widgetsController.exportState(),
+    favorites: appState.wallpapers
+      .filter((w) => Boolean(w.favorite))
+      .map((w) => ({ id: w.id, title: w.title }))
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `wallengine-profile-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showStatus(t('profileExported'));
+}
+
+async function importProfileFromFile(file) {
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || data.app !== 'WallEngine') {
+      throw new Error(t('profileInvalidFile'));
+    }
+
+    await drawerUi.importState(data);
+    await widgetsController.importState(data);
+
+    const s = data.settings && typeof data.settings === 'object' ? data.settings : {};
+    if (typeof s.uiLang === 'string') {
+      setUiLangPref(s.uiLang);
+      if (langSelect) langSelect.value = s.uiLang;
+      await setSetting('uiLang', s.uiLang);
+      applyStaticDomI18n();
+    }
+    if (typeof s.filterMode === 'string') {
+      appState.filterMode = s.filterMode;
+      await setSetting('filterMode', appState.filterMode);
+      syncFilterButtons();
+    }
+    if (typeof s.librarySort === 'string') {
+      appState.sortMode = s.librarySort;
+      await setSetting('librarySort', appState.sortMode);
+    }
+    if (s.webSettings && typeof s.webSettings === 'object') {
+      appState.webSettings = { ...appState.webSettings, ...s.webSettings };
+      await setSetting('webSettings', appState.webSettings);
+    }
+    if (s.videoSettings && typeof s.videoSettings === 'object') {
+      appState.videoSettings = { ...appState.videoSettings, ...s.videoSettings };
+      await setSetting('videoSettings', appState.videoSettings);
+    }
+    if (s.sceneSettings && typeof s.sceneSettings === 'object') {
+      appState.sceneSettings = { ...appState.sceneSettings, ...s.sceneSettings };
+      await setSetting('sceneSettings', appState.sceneSettings);
+    }
+    if (s.chromeThemeSettings && typeof s.chromeThemeSettings === 'object') {
+      appState.chromeThemeSettings = { ...appState.chromeThemeSettings, ...s.chromeThemeSettings };
+      await setSetting('chromeThemeSettings', appState.chromeThemeSettings);
+    }
+    if (s.searchSettings && typeof s.searchSettings === 'object') {
+      appState.searchSettings = { ...appState.searchSettings, ...s.searchSettings };
+      await setSetting('searchSettings', appState.searchSettings);
+    }
+    if (s.playlistSettings && typeof s.playlistSettings === 'object') {
+      appState.playlistSettings = { ...appState.playlistSettings, ...s.playlistSettings };
+      await setSetting('playlistSettings', appState.playlistSettings);
+    }
+
+    if (Array.isArray(data.favorites)) {
+      const favIds = new Set(data.favorites.map((f) => f?.id).filter(Boolean));
+      const favTitles = new Set(data.favorites.map((f) => String(f?.title || '').toLowerCase()).filter(Boolean));
+      for (const wp of appState.wallpapers) {
+        const nextFav = favIds.has(wp.id) || favTitles.has(String(wp.title || '').toLowerCase());
+        if (Boolean(wp.favorite) !== nextFav) {
+          wp.favorite = nextFav;
+          await updateWallpaper(wp.id, { favorite: nextFav });
+        }
+      }
+    }
+
+    syncLibraryControlValues();
+    syncPlaylistTimer();
+
+    const targetWp =
+      appState.wallpapers.find((w) => w.id === s.activeWallpaperId) ||
+      appState.wallpapers.find((w) => s.activeWallpaperTitle && w.title === s.activeWallpaperTitle) ||
+      null;
+    if (targetWp && targetWp.id !== appState.activeId) {
+      await activateWallpaper(targetWp.id);
+    } else {
+      const active = getActiveWallpaper();
+      if (active?.type === 'web') {
+        webStage.setInteractive(appState.webSettings.interactive);
+        webStage.setHiddenBehavior(appState.webSettings.hiddenBehavior);
+        await applyAudioSource(appState.webSettings.audioSource || 'off');
+      } else if (active?.type === 'video') {
+        await videoStage.setAutoPauseOnHidden(appState.videoSettings.autoPauseOnHidden);
+        videoStage.applySettings(appState.videoSettings);
+      } else if (active?.type === 'scene') {
+        sceneStage.applySettings(appState.sceneSettings);
+        await applyAudioSource(appState.webSettings.audioSource || 'off');
+      }
+      renderContextualSettings();
+      renderMediaSyncSettings();
+      renderChromeThemeSettings();
+      renderSearchThemeSettings();
+      if (active) syncThemeAndSearch(active).catch(() => {});
+    }
+
+    drawerUi.renderThemeSection();
+    renderProfileBackupSection();
+    await renderLibrary();
+    showStatus(t('profileImported'));
+  } catch (err) {
+    console.error('[WallEngine] Profile import error:', err);
+    showStatus(t('profileImportError', { msg: err.message }), 'error');
+  }
+}
+
 function bindEvents() {
   drawerToggle.addEventListener('click', () => {
     if (drawer.classList.contains('hidden')) openDrawer();
@@ -1819,6 +2334,7 @@ function bindEvents() {
       renderMediaSyncSettings();
       renderChromeThemeSettings();
       renderSearchThemeSettings();
+      renderProfileBackupSection();
       widgetsController.renderAll();
       drawerUi.renderThemeSection();
       await renderLibrary();
@@ -1905,7 +2421,37 @@ function bindEvents() {
     renderLibrary();
   });
 
-  document.addEventListener('visibilitychange', () => {
+  if (librarySortSelect) {
+    librarySortSelect.addEventListener('change', async () => {
+      appState.sortMode = librarySortSelect.value || 'favorites';
+      await setSetting('librarySort', appState.sortMode);
+      await renderLibrary();
+    });
+  }
+
+  if (btnRandomWallpaper) {
+    btnRandomWallpaper.addEventListener('click', () => {
+      rotateWallpaper({ quiet: false }).catch(() => {});
+    });
+  }
+
+  if (playlistModeSelect) {
+    playlistModeSelect.addEventListener('change', async () => {
+      appState.playlistSettings.mode = playlistModeSelect.value || 'off';
+      appState.playlistSettings.lastRotatedAt = Date.now();
+      await setSetting('playlistSettings', appState.playlistSettings);
+      syncPlaylistTimer();
+    });
+  }
+
+  if (playlistSourceSelect) {
+    playlistSourceSelect.addEventListener('change', async () => {
+      appState.playlistSettings.source = playlistSourceSelect.value || 'all';
+      await setSetting('playlistSettings', appState.playlistSettings);
+    });
+  }
+
+  const syncTabVisibility = () => {
     webStage.handleVisibilityChange();
     videoStage.handleVisibilityChange();
     sceneStage.handleVisibilityChange();
@@ -1915,7 +2461,11 @@ function bindEvents() {
       browser.runtime.sendMessage({ type: 'we:media-rescan' }).catch(() => {});
     }
     widgetsController._syncMediaTicker?.();
-  });
+  };
+
+  document.addEventListener('visibilitychange', syncTabVisibility);
+  window.addEventListener('pageshow', syncTabVisibility);
+  window.addEventListener('focus', syncTabVisibility);
 }
 
 async function init() {
@@ -1923,9 +2473,11 @@ async function init() {
 
   await ensureBuiltInPreset();
 
-  const [savedLang, savedFilter, savedWeb, savedVideo, savedScene, savedChromeTheme, savedSearch, savedAdblock, savedReplaceYandexNewTab, savedActiveId, wallpapers] = await Promise.all([
+  const [savedLang, savedFilter, savedSort, savedPlaylist, savedWeb, savedVideo, savedScene, savedChromeTheme, savedSearch, savedAdblock, savedReplaceYandexNewTab, savedActiveId, wallpapers] = await Promise.all([
     getSetting('uiLang', 'auto'),
     getSetting('filterMode', 'all'),
+    getSetting('librarySort', 'favorites'),
+    getSetting('playlistSettings', null),
     getSetting('webSettings', null),
     getSetting('videoSettings', null),
     getSetting('sceneSettings', null),
@@ -1945,12 +2497,22 @@ async function init() {
   initLiveBrowserMediaBridge();
 
   appState.filterMode = savedFilter || 'all';
+  appState.sortMode = savedSort || 'favorites';
+  if (savedPlaylist && typeof savedPlaylist === 'object') {
+    appState.playlistSettings = { ...appState.playlistSettings, ...savedPlaylist };
+  }
   if (savedWeb) appState.webSettings = { ...appState.webSettings, ...savedWeb };
   if (!['off', 'demo', 'mic'].includes(appState.webSettings.audioSource)) {
     appState.webSettings.audioSource = 'off';
   }
   if (savedVideo) appState.videoSettings = { ...appState.videoSettings, ...savedVideo };
-  if (savedScene) appState.sceneSettings = { ...appState.sceneSettings, ...savedScene };
+  if (savedScene) {
+    appState.sceneSettings = { ...appState.sceneSettings, ...savedScene };
+    if (!savedScene.particlesQuality && savedScene.particlesEnabled === false) {
+      appState.sceneSettings.particlesQuality = 'off';
+    }
+    appState.sceneSettings.particlesEnabled = appState.sceneSettings.particlesQuality !== 'off';
+  }
   if (savedChromeTheme) appState.chromeThemeSettings = { ...appState.chromeThemeSettings, ...savedChromeTheme };
   if (savedSearch) appState.searchSettings = { ...appState.searchSettings, ...savedSearch };
   appState.searchAdblockSettings = {
@@ -1967,12 +2529,26 @@ async function init() {
   appState.wallpapers = wallpapers;
 
   syncFilterButtons();
+  syncLibraryControlValues();
   renderMediaSyncSettings();
   renderChromeThemeSettings();
   renderSearchThemeSettings();
+  renderProfileBackupSection();
 
-  const initialWp =
+  let initialWp =
     wallpapers.find((w) => w.id === savedActiveId) || wallpapers[0] || null;
+  if (appState.playlistSettings.mode === 'newtab') {
+    const picked = pickRandomWallpaperFromPool(getPlaylistPool(), savedActiveId);
+    if (picked) {
+      initialWp = picked;
+      appState.playlistSettings.lastRotatedAt = Date.now();
+      setSetting('playlistSettings', appState.playlistSettings).catch(() => {});
+    }
+  } else if (Number(appState.playlistSettings.mode) > 0 && !appState.playlistSettings.lastRotatedAt) {
+    appState.playlistSettings.lastRotatedAt = Date.now();
+    setSetting('playlistSettings', appState.playlistSettings).catch(() => {});
+  }
+  syncPlaylistTimer();
 
   if (initialWp) {
     await activateWallpaper(initialWp.id);

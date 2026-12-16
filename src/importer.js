@@ -92,43 +92,6 @@ function parseJsonSafe(str) {
   }
 }
 
-function lookupVfs(vfsMap, rawPath) {
-  if (!rawPath) return null;
-  const p = normalizePath(rawPath).toLowerCase();
-  return vfsMap.get(p) || null;
-}
-
-function lookupTextureEntry(vfsMap, rawTexRef) {
-  if (!rawTexRef) return null;
-  const clean = normalizePath(rawTexRef);
-  const candidates = [
-    `materials/${clean}.tex`,
-    `${clean}.tex`,
-    `materials/${clean}`,
-    clean,
-    `materials/${clean}.png`,
-    `materials/${clean}.jpg`,
-    `${clean}.png`,
-    `${clean}.jpg`
-  ];
-  for (const c of candidates) {
-    const hit = lookupVfs(vfsMap, c);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function unwrapSceneProp(val) {
-  if (val && typeof val === 'object' && !Array.isArray(val) && 'value' in val) {
-    return val.value;
-  }
-  return val;
-}
-
-function hasUserBinding(val) {
-  return Boolean(val && typeof val === 'object' && !Array.isArray(val) && val.user);
-}
-
 function isHelperSceneModel(obj) {
   const img = String(obj.image || '').toLowerCase();
   if (!img) return false;
@@ -142,233 +105,159 @@ function isHelperSceneModel(obj) {
   );
 }
 
-function isStaticallyHiddenBySelfOrAncestor(obj, nodeById) {
-  const visited = new Set();
-  let cur = obj;
-  while (cur) {
-    const curId = cur.id != null ? String(cur.id) : null;
-    if (curId) {
-      if (visited.has(curId)) break;
-      visited.add(curId);
+function extractWorkshopIdFromItem(item) {
+  const candidates = [item?.sourceName || '', ...(item?.filesToStore || []).slice(0, 3).map((f) => f.normPath || f.path || '')];
+  for (const raw of candidates) {
+    const parts = String(raw).split(/[/\\]+/).filter(Boolean);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (/^\d{6,12}$/.test(parts[i])) return parts[i];
     }
-
-    if (!hasUserBinding(cur.visible)) {
-      const vis = unwrapSceneProp(cur.visible);
-      if (vis === false || vis === 'false') return true;
-    }
-    if (!hasUserBinding(cur.alpha) && cur.alpha !== undefined) {
-      const alpha = Number(unwrapSceneProp(cur.alpha));
-      if (Number.isFinite(alpha) && alpha <= 0) return true;
-    }
-
-    if (cur.parent == null || cur.parent === '') break;
-    cur = nodeById.get(String(cur.parent)) || null;
   }
-  return false;
+  return null;
+}
+
+async function decodePreviewTextureFromPkg(unpackedEntries, sceneJson) {
+  const candidates = [];
+  for (const [entryPath, entry] of unpackedEntries.entries()) {
+    const lower = entryPath.toLowerCase();
+    if (!lower.startsWith('materials/') && !lower.includes('tex')) continue;
+    if (lower.endsWith('.tex')) {
+      candidates.push({ entryPath, entry, size: entry.size || 0 });
+    }
+  }
+  candidates.sort((a, b) => b.size - a.size);
+
+  // Also check primary image layer references in sceneJson first if any
+  const prioritized = [];
+  if (Array.isArray(sceneJson?.objects)) {
+    for (const obj of sceneJson.objects) {
+      if (!obj || typeof obj !== 'object' || !obj.image || isHelperSceneModel(obj)) continue;
+      const nameHit = String(obj.name || '').toLowerCase();
+      if (/solid|blank|clear/i.test(nameHit)) continue;
+      const base = String(obj.image).split('/').pop()?.replace(/\.json$/i, '').toLowerCase();
+      if (base) {
+        const hit = candidates.find((c) => c.entryPath.toLowerCase().includes(base));
+        if (hit && !prioritized.includes(hit)) prioritized.push(hit);
+      }
+    }
+  }
+  for (const c of candidates) {
+    if (!prioritized.includes(c)) prioritized.push(c);
+  }
+
+  for (const c of prioritized.slice(0, 8)) {
+    try {
+      const decoded = await decodeTexBuffer(c.entry.readBytes());
+      if (decoded.width > 8 && decoded.height > 8) {
+        if (decoded.kind === 'image') {
+          const ext = decoded.mimeType.includes('jpeg')
+            ? 'jpg'
+            : decoded.mimeType.includes('webp')
+            ? 'webp'
+            : decoded.mimeType.includes('gif')
+            ? 'gif'
+            : 'png';
+          return { path: `__generated_preview.${ext}`, mimeType: decoded.mimeType, blob: decoded.blob };
+        }
+        if (decoded.kind === 'video') {
+          const thumbBlob = await generateVideoThumbnail(decoded.blob);
+          if (thumbBlob) {
+            return { path: '__generated_preview.jpg', mimeType: 'image/jpeg', blob: thumbBlob };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
 }
 
 async function prepareSceneWallpaper(item) {
-  const vfsMap = new Map();
+  const assets = [];
+  let entryFile = '__scene_pkg.pkg';
+  let sceneJson = null;
+  let pkgUnpacked = null;
+  let supportsAudio = false;
+
+  const projectFile = item.filesToStore.find(
+    (f) => f.relPath.toLowerCase() === 'project.json'
+  );
+  if (projectFile) {
+    try {
+      const projText = await projectFile.readText();
+      const projObj = parseJsonSafe(projText);
+      if (projObj && typeof projObj === 'object') {
+        supportsAudio = Boolean(projObj.general?.supportsaudioprocessing);
+        assets.push({
+          path: '__project.json',
+          mimeType: 'application/json; charset=utf-8',
+          blob: new Blob([JSON.stringify(projObj)], { type: 'application/json; charset=utf-8' })
+        });
+      }
+    } catch (_) {}
+  }
 
   if (item.pkgPath) {
     const pkgFile = item.filesToStore.find((f) => f.relPath === item.pkgPath);
     if (!pkgFile) return null;
-    const pkgBlob = await pkgFile.readBlob();
-    const pkgBuf = await pkgBlob.arrayBuffer();
-    const unpacked = unpackPkgBuffer(pkgBuf);
-    for (const [entryPath, entry] of unpacked.entries.entries()) {
-      vfsMap.set(entryPath.toLowerCase(), {
-        path: entryPath,
-        readText: async () => entry.readText(),
-        readBytes: async () => entry.readBytes()
-      });
+    const rawPkgBlob = await pkgFile.readBlob();
+    const pkgBuf = await rawPkgBlob.arrayBuffer();
+    pkgUnpacked = unpackPkgBuffer(pkgBuf);
+
+    // Verify pkg contains at least a valid scene json entry
+    let sceneEntry = null;
+    for (const [ep, entry] of pkgUnpacked.entries.entries()) {
+      const low = ep.toLowerCase();
+      if (low === 'scene.json' || (item.entryFile && low === normalizePath(item.entryFile).toLowerCase())) {
+        sceneEntry = entry;
+        break;
+      }
     }
+    if (!sceneEntry) {
+      for (const [ep, entry] of pkgUnpacked.entries.entries()) {
+        if (ep.toLowerCase().endsWith('.json') && !ep.includes('/')) {
+          sceneEntry = entry;
+          break;
+        }
+      }
+    }
+    if (!sceneEntry) return null;
+    sceneJson = parseJsonSafe(sceneEntry.readText());
+    if (!sceneJson || !Array.isArray(sceneJson.objects)) return null;
+
+    assets.push({
+      path: '__scene_pkg.pkg',
+      mimeType: 'application/octet-stream',
+      blob: rawPkgBlob.type === 'application/octet-stream'
+        ? rawPkgBlob
+        : rawPkgBlob.slice(0, rawPkgBlob.size, 'application/octet-stream')
+    });
+    entryFile = '__scene_pkg.pkg';
   } else {
+    // Loose directory scene (unpacked project files)
+    let sceneEntryFile = item.filesToStore.find(
+      (f) =>
+        f.relPath.toLowerCase() === normalizePath(item.entryFile || 'scene.json').toLowerCase() ||
+        f.relPath.toLowerCase() === 'scene.json'
+    );
+    if (!sceneEntryFile) return null;
+    sceneJson = parseJsonSafe(await sceneEntryFile.readText());
+    if (!sceneJson || !Array.isArray(sceneJson.objects)) return null;
+
     for (const f of item.filesToStore) {
-      vfsMap.set(f.relPath.toLowerCase(), {
-        path: f.relPath,
-        readText: () => f.readText(),
-        readBytes: async () => new Uint8Array(await (await f.readBlob()).arrayBuffer())
-      });
-    }
-  }
-
-  const sceneEntry =
-    lookupVfs(vfsMap, item.entryFile) || lookupVfs(vfsMap, 'scene.json');
-  if (!sceneEntry) return null;
-
-  const sceneJson = parseJsonSafe(await sceneEntry.readText());
-  if (!sceneJson || !Array.isArray(sceneJson.objects)) return null;
-
-  const assets = [];
-  const decodedCache = new Map(); // vfs lower path -> stored asset path
-
-  async function decodeAndStoreTexture(texEntry) {
-    if (!texEntry) return null;
-    const key = texEntry.path.toLowerCase();
-    if (decodedCache.has(key)) return decodedCache.get(key);
-
-    const rawBytes = await texEntry.readBytes();
-    if (key.endsWith('.tex')) {
-      const decoded = await decodeTexBuffer(rawBytes);
-      const ext =
-        decoded.kind === 'video'
-          ? 'mp4'
-          : decoded.mimeType.includes('jpeg')
-          ? 'jpg'
-          : decoded.mimeType.includes('webp')
-          ? 'webp'
-          : decoded.mimeType.includes('gif')
-          ? 'gif'
-          : 'png';
-      const outPath = `decoded/${texEntry.path.replace(/\.tex$/i, '')}.${ext}`;
+      const relLower = f.relPath.toLowerCase();
+      if (relLower === 'project.json') continue;
+      if (item.previewPath && f.relPath === item.previewPath) continue;
+      const rawBlob = await f.readBlob();
+      const mimeType = guessMimeType(f.relPath, rawBlob.type);
+      const typedBlob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
       assets.push({
-        path: outPath,
-        mimeType: decoded.mimeType,
-        blob: decoded.blob,
-        width: decoded.width,
-        height: decoded.height
+        path: `scene_files/${normalizePath(f.relPath)}`,
+        mimeType,
+        blob: typedBlob
       });
-      decodedCache.set(key, { path: outPath, width: decoded.width, height: decoded.height, kind: decoded.kind });
-      return decodedCache.get(key);
     }
-
-    const mime = guessMimeType(texEntry.path);
-    const blob = new Blob([rawBytes], { type: mime });
-    const outPath = `decoded/${texEntry.path}`;
-    assets.push({ path: outPath, mimeType: mime, blob });
-    decodedCache.set(key, { path: outPath, width: 0, height: 0, kind: mime.startsWith('video/') ? 'video' : 'image' });
-    return decodedCache.get(key);
+    entryFile = `scene_files/${normalizePath(sceneEntryFile.relPath)}`;
   }
-
-  const nodeById = new Map();
-  for (const obj of sceneJson.objects) {
-    if (obj && typeof obj === 'object' && obj.id != null) {
-      nodeById.set(String(obj.id), obj);
-    }
-  }
-
-  const objectNodes = {};
-  const collectAncestorNodes = (obj) => {
-    const visited = new Set();
-    let parentId = obj?.parent != null && obj.parent !== '' ? String(obj.parent) : null;
-    while (parentId && !visited.has(parentId)) {
-      visited.add(parentId);
-      if (objectNodes[parentId]) {
-        parentId = objectNodes[parentId].parent != null && objectNodes[parentId].parent !== ''
-          ? String(objectNodes[parentId].parent)
-          : null;
-        continue;
-      }
-      const pNode = nodeById.get(parentId);
-      if (!pNode) break;
-      objectNodes[parentId] = {
-        id: pNode.id,
-        parent: pNode.parent ?? null,
-        origin: pNode.origin ?? null,
-        scale: pNode.scale ?? null,
-        angles: pNode.angles ?? null,
-        alpha: pNode.alpha ?? null,
-        visible: pNode.visible ?? null
-      };
-      parentId = pNode.parent != null && pNode.parent !== '' ? String(pNode.parent) : null;
-    }
-  };
-
-  const layers = [];
-  const particles = [];
-  let inferredWidth = 0;
-  let inferredHeight = 0;
-
-  for (const obj of sceneJson.objects) {
-    if (!obj || typeof obj !== 'object') continue;
-
-    if (obj.image) {
-      if (isHelperSceneModel(obj) || isStaticallyHiddenBySelfOrAncestor(obj, nodeById)) continue;
-      const modelEntry = lookupVfs(vfsMap, obj.image);
-      const modelJson = modelEntry ? parseJsonSafe(await modelEntry.readText()) : null;
-      const matPath = modelJson?.material;
-      const matEntry = matPath ? lookupVfs(vfsMap, matPath) : null;
-      const matJson = matEntry ? parseJsonSafe(await matEntry.readText()) : null;
-      const pass = Array.isArray(matJson?.passes) ? matJson.passes[0] : null;
-      const texRef = Array.isArray(pass?.textures) ? pass.textures[0] : null;
-      const texEntry = texRef ? lookupTextureEntry(vfsMap, texRef) : null;
-
-      if (texEntry) {
-        try {
-          const decoded = await decodeAndStoreTexture(texEntry);
-          if (decoded) {
-            // Skip tiny placeholder/solid 1x1-8x8 helper textures
-            if (decoded.width > 0 && decoded.width <= 8 && decoded.height > 0 && decoded.height <= 8) {
-              continue;
-            }
-            if (!inferredWidth && decoded.width) inferredWidth = decoded.width;
-            if (!inferredHeight && decoded.height) inferredHeight = decoded.height;
-            collectAncestorNodes(obj);
-            layers.push({
-              sceneObj: obj,
-              textureAssetPath: decoded.path,
-              blending: pass?.blending || 'translucent',
-              shader: pass?.shader || null,
-              materialCombos: pass?.combos || null
-            });
-          }
-        } catch (err) {
-          console.warn('[WallEngine] Failed to decode scene layer texture:', texEntry.path, err);
-        }
-      }
-    } else if (obj.particle) {
-      if (isStaticallyHiddenBySelfOrAncestor(obj, nodeById)) continue;
-      const pEntry = lookupVfs(vfsMap, obj.particle);
-      const pJson = pEntry ? parseJsonSafe(await pEntry.readText()) : null;
-      if (pJson) {
-        let textureAssetPath = null;
-        let pass = null;
-        if (pJson.material) {
-          const matEntry = lookupVfs(vfsMap, pJson.material);
-          const matJson = matEntry ? parseJsonSafe(await matEntry.readText()) : null;
-          pass = Array.isArray(matJson?.passes) ? matJson.passes[0] : null;
-          const texRef = pass?.textures?.[0];
-          const texEntry = texRef ? lookupTextureEntry(vfsMap, texRef) : null;
-          if (texEntry) {
-            try {
-              const decoded = await decodeAndStoreTexture(texEntry);
-              if (decoded) textureAssetPath = decoded.path;
-            } catch (_) {}
-          }
-        }
-        collectAncestorNodes(obj);
-        particles.push({
-          sceneObj: obj,
-          particleJson: pJson,
-          textureAssetPath,
-          materialCombos: pass?.combos || null,
-          materialBlending: pass?.blending || 'translucent',
-          materialTextures: Array.isArray(pass?.textures) ? pass.textures : []
-        });
-      }
-    }
-  }
-
-  // Skip purely 3D (.mdl) scenes that have no 2D image/video/particle layers
-  if (layers.length === 0 && particles.length === 0) {
-    return null;
-  }
-
-  const sceneManifest = {
-    sceneJson,
-    nodes: objectNodes,
-    layers,
-    particles,
-    inferredWidth: inferredWidth || 1920,
-    inferredHeight: inferredHeight || 1080
-  };
-
-  assets.push({
-    path: '__scene_manifest.json',
-    mimeType: 'application/json; charset=utf-8',
-    blob: new Blob([JSON.stringify(sceneManifest)], { type: 'application/json; charset=utf-8' })
-  });
 
   // Keep original preview image if present outside pkg
   let previewPath = item.previewPath;
@@ -387,27 +276,21 @@ async function prepareSceneWallpaper(item) {
     }
   }
 
-  // Fallback preview from first decoded image/video layer
-  if (!previewPath) {
-    const firstImg = assets.find((a) => a.mimeType.startsWith('image/'));
-    if (firstImg) {
-      previewPath = firstImg.path;
-    } else {
-      const firstVid = assets.find((a) => a.mimeType.startsWith('video/'));
-      if (firstVid) {
-        const thumbBlob = await generateVideoThumbnail(firstVid.blob);
-        if (thumbBlob) {
-          previewPath = '__generated_preview.jpg';
-          assets.push({ path: previewPath, mimeType: 'image/jpeg', blob: thumbBlob });
-        }
-      }
+  // Fast fallback preview from inside .pkg or loose .tex if no preview file was provided
+  if (!previewPath && pkgUnpacked) {
+    const generated = await decodePreviewTextureFromPkg(pkgUnpacked.entries, sceneJson);
+    if (generated) {
+      previewPath = generated.path;
+      assets.push(generated);
     }
   }
 
   return {
     assets,
     previewPath,
-    entryFile: '__scene_manifest.json'
+    entryFile,
+    supportsAudio,
+    workshopId: extractWorkshopIdFromItem(item)
   };
 }
 
@@ -426,6 +309,8 @@ async function persistParsedResults(parsed, onProgress) {
     let assets = [];
     let previewPath = item.previewPath;
     let entryFile = item.entryFile;
+    let supportsAudio = Boolean(item.supportsAudio);
+    let workshopId = null;
 
     if (item.type === 'scene') {
       try {
@@ -437,8 +322,10 @@ async function persistParsedResults(parsed, onProgress) {
         assets = prepared.assets;
         previewPath = prepared.previewPath;
         entryFile = prepared.entryFile;
+        supportsAudio = Boolean(prepared.supportsAudio || supportsAudio);
+        workshopId = prepared.workshopId || null;
       } catch (err) {
-        console.warn('[WallEngine] Failed to unpack 2D Scene:', item.title, err);
+        console.warn('[WallEngine] Failed to prepare Scene wallpaper:', item.title, err);
         skipped.scene = (skipped.scene || 0) + 1;
         continue;
       }
@@ -477,6 +364,8 @@ async function persistParsedResults(parsed, onProgress) {
       entryFile,
       previewPath,
       tags: item.tags || [],
+      supportsAudio,
+      workshopId,
       propertiesSchema: item.propertiesSchema || null,
       userProperties: item.userProperties || {},
       sourceName: item.sourceName,
@@ -612,12 +501,16 @@ async function extractArchiveWithLibarchive(archiveFile) {
       throw new Error(t('importEmptyOrUnsupportedArchive'));
     }
 
-    return extracted.map(({ file, path }) => ({
-      path,
-      size: file.size || 0,
-      readText: () => file.text(),
-      readBlob: async () => new Blob([file], { type: guessMimeType(path) })
-    }));
+    return extracted.map(({ file, path }) => {
+      const mimeType = guessMimeType(path);
+      return {
+        path,
+        size: file.size || 0,
+        readText: () => file.text(),
+        readBlob: async () =>
+          file.type === mimeType ? file : file.slice(0, file.size || 0, mimeType)
+      };
+    });
   } finally {
     if (archive) {
       await archive.close().catch(() => {});

@@ -734,4 +734,31 @@ export class DrawerUiController {
 
     this.menuThemeContainer.appendChild(card);
   }
+
+  exportState() {
+    return {
+      menuTheme: { ...this.themeConfig },
+      menuSections: {
+        accordionMode: Boolean(this.sectionsState.accordionMode),
+        open: { ...this.sectionsState.open }
+      }
+    };
+  }
+
+  async importState(data) {
+    if (!data || typeof data !== 'object') return;
+    if (data.menuTheme && typeof data.menuTheme === 'object') {
+      this.themeConfig = mergeThemeConfig(data.menuTheme);
+    }
+    if (data.menuSections && typeof data.menuSections === 'object') {
+      this.sectionsState = mergeSectionsState(data.menuSections);
+    }
+    this.applyAll();
+    this.renderThemeSection();
+    this._syncAllDrawerRanges();
+    await writeLocal({
+      [MENU_STORAGE_KEYS.theme]: this.themeConfig,
+      [MENU_STORAGE_KEYS.sections]: this.sectionsState
+    });
+  }
 }

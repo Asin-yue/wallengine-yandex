@@ -1,790 +1,540 @@
-import { ObjectUrlPool } from './db.js';
+import {
+  bytesSource,
+  createMediaSource,
+  mediaColor,
+  mount as mountWebWallGL
+} from '../vendor/webwallgl/webwallgl-scene.js';
+import { LegacySceneStage } from './scene-legacy.js';
 
-function unwrapVal(v) {
-  if (v && typeof v === 'object' && !Array.isArray(v) && 'value' in v) {
-    return v.value;
+const VALID_FITS = new Set(['cover', 'contain', 'stretch']);
+const VALID_PARTICLES = new Set(['off', 'low', 'medium', 'high']);
+const VALID_POST = new Set(['off', 'low', 'medium', 'high']);
+const VALID_AA = new Set(['off', 'fxaa', 'msaa2', 'msaa4']);
+
+function parseHexToMediaColor(hex, fallbackRgb) {
+  if (typeof hex === 'string') {
+    const clean = hex.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+      const r = parseInt(clean.slice(0, 2), 16) / 255;
+      const g = parseInt(clean.slice(2, 4), 16) / 255;
+      const b = parseInt(clean.slice(4, 6), 16) / 255;
+      return mediaColor(r, g, b);
+    }
   }
-  return v;
+  return mediaColor(fallbackRgb);
 }
 
-function parseVec(raw, fallback = [0, 0, 0]) {
-  const v = unwrapVal(raw);
-  if (typeof v !== 'string') return fallback.slice();
-  const parts = v.trim().split(/\s+/).map(Number);
-  return fallback.map((fb, idx) => (Number.isFinite(parts[idx]) ? parts[idx] : fb));
+function normalizeParticlesQuality(settings = {}) {
+  if (typeof settings.particlesQuality === 'string' && VALID_PARTICLES.has(settings.particlesQuality)) {
+    return settings.particlesQuality;
+  }
+  if (typeof settings.particlesEnabled === 'boolean') {
+    return settings.particlesEnabled ? 'high' : 'off';
+  }
+  return 'high';
 }
 
-function parseScalarOrVec2(raw, fallback = [0, 0]) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return [raw, raw];
-  }
-  if (typeof raw === 'string') {
-    const parts = raw.trim().split(/\s+/).map(Number).filter(Number.isFinite);
-    if (parts.length === 1) return [parts[0], parts[0]];
-    if (parts.length >= 2) return [parts[0], parts[1]];
-  }
-  return fallback.slice();
-}
-
-function randRange(min, max) {
-  return min + Math.random() * (max - min);
-}
-
-function evalUserVisibility(prop, userProperties, defaultVal = true) {
-  if (prop == null || prop === '') return defaultVal;
-  if (typeof prop === 'object' && !Array.isArray(prop) && prop.user) {
-    if (typeof prop.user === 'string') {
-      if (userProperties && prop.user in userProperties) {
-        return Boolean(userProperties[prop.user]);
-      }
-    } else if (typeof prop.user === 'object' && prop.user.name) {
-      const name = prop.user.name;
-      if (userProperties && name in userProperties) {
-        return String(userProperties[name]) === String(prop.user.condition ?? '');
-      }
-    }
-  }
-  const raw = unwrapVal(prop);
-  if (raw === false || raw === 'false') return false;
-  if (raw === true || raw === 'true') return true;
-  return defaultVal;
-}
-
-function evalUserNumber(prop, userProperties, fallback = 1) {
-  if (prop == null || prop === '') return fallback;
-  if (typeof prop === 'object' && !Array.isArray(prop) && prop.user) {
-    const key = typeof prop.user === 'string' ? prop.user : prop.user?.name;
-    if (key && userProperties && key in userProperties) {
-      const n = Number(userProperties[key]);
-      if (Number.isFinite(n)) return n;
-    }
-  }
-  const n = Number(unwrapVal(prop));
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function resolveWorldTransform(obj, nodeMap, projW, projH, userProperties) {
-  const chain = [];
-  const visited = new Set();
-  let cur = obj;
-
-  while (cur) {
-    const curId = cur.id != null ? String(cur.id) : null;
-    if (curId) {
-      if (visited.has(curId)) break;
-      visited.add(curId);
-    }
-    chain.push(cur);
-    if (cur.parent == null || cur.parent === '' || !nodeMap) break;
-    cur = nodeMap.get(String(cur.parent)) || null;
-  }
-
-  chain.reverse();
-
-  let wx = 0;
-  let wy = 0;
-  let sx = 1;
-  let sy = 1;
-  let rotZ = 0;
-  let flipX = false;
-  let alpha = 1;
-
-  for (let i = 0; i < chain.length; i++) {
-    const n = chain[i];
-    if (!evalUserVisibility(n.visible, userProperties, true)) {
-      return { visible: false };
-    }
-    const a = n.alpha !== undefined && n.alpha !== null ? evalUserNumber(n.alpha, userProperties, 1) : 1;
-    if (!Number.isFinite(a) || a <= 0) {
-      return { visible: false };
-    }
-    alpha *= Math.max(0, Math.min(1, a));
-
-    const isRoot = i === 0 && (n.parent == null || n.parent === '');
-    const locOrigin = parseVec(n.origin, isRoot ? [projW / 2, projH / 2, 0] : [0, 0, 0]);
-    const locScale = parseVec(n.scale, [1, 1, 1]);
-    const locAngles = parseVec(n.angles, [0, 0, 0]);
-
-    const lx = locOrigin[0] * sx;
-    const ly = locOrigin[1] * sy;
-    const cos = Math.cos(rotZ);
-    const sin = Math.sin(rotZ);
-    wx += lx * cos - ly * sin;
-    wy += lx * sin + ly * cos;
-
-    sx *= Number.isFinite(locScale[0]) ? locScale[0] : 1;
-    sy *= Number.isFinite(locScale[1]) ? locScale[1] : 1;
-    rotZ += Number.isFinite(locAngles[2]) ? locAngles[2] : 0;
-
-    if (Math.abs(Math.abs(locAngles[1] || 0) - Math.PI) < 0.35) {
-      flipX = !flipX;
-    }
-  }
-
-  return {
-    visible: true,
-    x: wx,
-    y: wy,
-    scaleX: sx,
-    scaleY: sy,
-    rotZ,
-    flipX,
-    alpha: Math.max(0, Math.min(1, alpha))
-  };
-}
-
-function isIgnoredRuntimeLayer(obj, media) {
-  const img = String(obj.image || '').toLowerCase();
-  if (
-    img.includes('models/util/') ||
-    img.includes('solidlayer') ||
-    img.includes('composelayer') ||
-    img.includes('projectlayer') ||
-    img.includes('fullscreenlayer') ||
-    img.includes('solid_instance_model_')
-  ) {
-    return true;
-  }
-  const mw = media?.videoWidth || media?.naturalWidth || 0;
-  const mh = media?.videoHeight || media?.naturalHeight || 0;
-  if (mw > 0 && mw <= 8 && mh > 0 && mh <= 8) return true;
-  return false;
-}
-
-function extractColorkeyEffect(obj) {
-  const effects = Array.isArray(obj.effects) ? obj.effects : [];
-  for (const eff of effects) {
-    if (!eff || eff.visible === false) continue;
-    const tag = `${eff.file || ''} ${eff.name || ''}`.toLowerCase();
-    const vals = eff.passes?.[0]?.constantshadervalues;
-    if (tag.includes('colorkey') || (vals && vals.color && vals.tolerance !== undefined)) {
-      const rgb = parseVec(vals?.color, [0, 0.85, 0]).map((c) => Math.round(Math.max(0, Math.min(1, c)) * 255));
-      const tolRaw = Number(unwrapVal(vals?.tolerance));
-      const fuzzRaw = Number(unwrapVal(vals?.fuzziness));
-      return {
-        rgb,
-        tolerance: Number.isFinite(tolRaw) ? Math.max(0.05, tolRaw) : 0.2,
-        fuzziness: Number.isFinite(fuzzRaw) ? Math.max(0.05, fuzzRaw) : 0.35
-      };
-    }
-  }
-  return null;
-}
-
-function renderChromaKeyed(mediaEl, isVideo, keyCfg, cache) {
-  const srcW = isVideo ? mediaEl.videoWidth : mediaEl.naturalWidth;
-  const srcH = isVideo ? mediaEl.videoHeight : mediaEl.naturalHeight;
-  if (!srcW || !srcH) return null;
-
-  if (!isVideo && cache.staticCanvas) {
-    return cache.staticCanvas;
-  }
-
-  const maxDim = isVideo ? 640 : 1280;
-  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
-  const w = Math.max(1, Math.round(srcW * scale));
-  const h = Math.max(1, Math.round(srcH * scale));
-
-  if (!cache.canvas) {
-    cache.canvas = document.createElement('canvas');
-    cache.ctx = cache.canvas.getContext('2d', { willReadFrequently: true });
-  }
-  if (cache.canvas.width !== w || cache.canvas.height !== h) {
-    cache.canvas.width = w;
-    cache.canvas.height = h;
-  }
-
-  const ctx = cache.ctx;
-  ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(mediaEl, 0, 0, w, h);
-
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const data = imgData.data;
-  const [kr, kg, kb] = keyCfg.rgb;
-  const hardCut = keyCfg.tolerance * 0.95;
-  const softEnd = hardCut + Math.max(0.08, Math.min(0.45, keyCfg.fuzziness * 0.25));
-  const softSpan = Math.max(0.01, softEnd - hardCut);
-  const invNorm = 1 / 441.67295593;
-  const isGreenKey = kg > kr + 35 && kg > kb + 35;
-
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    const dr = r - kr;
-    const dg = g - kg;
-    const db = b - kb;
-    const dist = Math.sqrt(dr * dr + dg * dg + db * db) * invNorm;
-
-    if (dist <= hardCut) {
-      data[i + 3] = 0;
-    } else if (dist < softEnd) {
-      const k = (dist - hardCut) / softSpan;
-      data[i + 3] = Math.round(data[i + 3] * k * k);
-      if (isGreenKey && g > Math.max(r, b)) {
-        data[i + 1] = Math.max(r, b);
-      }
-    } else if (isGreenKey && dist < softEnd + 0.14 && g > Math.max(r, b)) {
-      data[i + 1] = Math.round((g + Math.max(r, b)) * 0.5);
-    }
-  }
-
-  ctx.putImageData(imgData, 0, 0);
-  if (!isVideo) {
-    cache.staticCanvas = cache.canvas;
-  }
-  return cache.canvas;
-}
-
-function createSoftGlowSprite(rgbTuple) {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const ctx = c.getContext('2d');
-  const [r, g, b] = rgbTuple;
-  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.72)`);
-  grad.addColorStop(0.35, `rgba(${r}, ${g}, ${b}, 0.26)`);
-  grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 64);
-  return c;
-}
-
-class ParticleEmitterInstance {
-  constructor(pDesc, texImg, projW, projH) {
-    const def = pDesc.particleJson || {};
-    const sceneObj = pDesc.sceneObj || {};
-    this.def = def;
-    this.texImg = texImg;
-    this.sceneObj = sceneObj;
-    this.projW = projW;
-    this.projH = projH;
-
-    const matPath = String(def.material || '').toLowerCase();
-    this.isRefractive = Boolean(pDesc.materialCombos?.REFRACT) || /refract|rain_screen/i.test(matPath);
-    const trailRenderer = (def.renderer || []).find((r) => r.name === 'spritetrail');
-    this.isTrail = Boolean(trailRenderer);
-    this.trailLengthScale = Number(trailRenderer?.length) || 0.015;
-    this.trailMaxLen = Number(trailRenderer?.maxlength) || 90;
-
-    const ovr = sceneObj.instanceoverride || {};
-    const countMult = Number.isFinite(Number(ovr.count)) && Number(ovr.count) > 0 ? Number(ovr.count) : 1;
-    const rateMult = Number.isFinite(Number(ovr.rate)) && Number(ovr.rate) > 0 ? Number(ovr.rate) : 1;
-    const speedMult = Number.isFinite(Number(ovr.speed)) && Number(ovr.speed) > 0 ? Number(ovr.speed) : 1;
-    const lifeMult = Number.isFinite(Number(ovr.lifetime)) && Number(ovr.lifetime) > 0 ? Number(ovr.lifetime) : 1;
-    this.overrideAlpha = Number.isFinite(Number(ovr.alpha)) ? Math.max(0, Math.min(1, Number(ovr.alpha))) : 1;
-    this.sizeScale = Number.isFinite(Number(ovr.size)) && Number(ovr.size) > 0 ? Number(ovr.size) : 1;
-    this.speedMult = speedMult;
-
-    this.maxCount = Math.min(420, Math.max(8, Math.round((Number(def.maxcount) || 120) * Math.min(2, countMult))));
-    const emitter = Array.isArray(def.emitter) ? def.emitter[0] : null;
-    this.emitterName = String(emitter?.name || 'sphererandom').toLowerCase();
-    this.rate = Math.min(180, Math.max(1, (Number(emitter?.rate) || 20) * rateMult));
-    this.emitterOrigin = parseVec(emitter?.origin, [0, 0, 0]);
-    this.distMin = parseScalarOrVec2(emitter?.distancemin, [0, 0]);
-    this.distMax = parseScalarOrVec2(emitter?.distancemax, [projW * 0.45, projH * 0.45]);
-    this.directions = parseVec(emitter?.directions, [1, 1, 0]);
-
-    this.lifeMin = 3;
-    this.lifeMax = 8;
-    this.sizeMin = 4;
-    this.sizeMax = 18;
-    this.velMin = [-20, -40, 0];
-    this.velMax = [20, 40, 0];
-    this.colMin = [220, 230, 255];
-    this.colMax = [255, 255, 255];
-    this.alphaMin = 1;
-    this.alphaMax = 1;
-
-    for (const init of def.initializer || []) {
-      if (init.name === 'lifetimerandom') {
-        this.lifeMin = Math.max(0.15, (Number(init.min) || 3) * lifeMult);
-        this.lifeMax = Math.max(this.lifeMin, (Number(init.max) || 8) * lifeMult);
-      } else if (init.name === 'sizerandom') {
-        this.sizeMin = Math.max(1, Number(init.min) || 3);
-        this.sizeMax = Math.max(this.sizeMin, Number(init.max) || 12);
-      } else if (init.name === 'velocityrandom') {
-        this.velMin = parseVec(init.min, this.velMin);
-        this.velMax = parseVec(init.max, init.min ? this.velMin : this.velMax);
-      } else if (init.name === 'colorrandom') {
-        this.colMin = parseVec(init.min, this.colMin);
-        this.colMax = parseVec(init.max, init.min ? this.colMin : this.colMax);
-      } else if (init.name === 'alpharandom') {
-        const aMin = Number.isFinite(Number(init.min)) ? Number(init.min) : 0.15;
-        const aMax = Number.isFinite(Number(init.max)) ? Number(init.max) : Math.max(aMin, 0.5);
-        this.alphaMin = Math.max(0.02, Math.min(1, aMin));
-        this.alphaMax = Math.max(this.alphaMin, Math.min(1, aMax));
-      }
-    }
-
-    this.overrideColor = ovr.colorn
-      ? parseVec(ovr.colorn, [1, 1, 1]).map((v) => Math.round(v * 255))
-      : null;
-
-    this.gravity = [0, 0, 0];
-    this.oscillate = null;
-    this.fadeIn = 0.15;
-    this.fadeOut = 0.85;
-    for (const op of def.operator || []) {
-      if (op.name === 'movement') {
-        this.gravity = parseVec(op.gravity, [0, 0, 0]);
-      } else if (op.name === 'oscillateposition') {
-        this.oscillate = {
-          freqMin: Number(op.frequencymin) || 0.5,
-          freqMax: Number(op.frequencymax) || 1.2,
-          scaleMin: Number(op.scalemin) || 10,
-          scaleMax: Number(op.scalemax) || 30,
-          mask: parseVec(op.mask, [1, 0.5, 0])
-        };
-      } else if (op.name === 'alphafade') {
-        if (Number.isFinite(Number(op.fadeintime))) this.fadeIn = Number(op.fadeintime);
-        if (Number.isFinite(Number(op.fadeouttime))) this.fadeOut = Number(op.fadeouttime);
-      }
-    }
-
-    this.particles = [];
-    this.emitAccum = 0;
-
-    const avgRgb = this.overrideColor || [
-      Math.round((this.colMin[0] + this.colMax[0]) / 2),
-      Math.round((this.colMin[1] + this.colMax[1]) / 2),
-      Math.round((this.colMin[2] + this.colMax[2]) / 2)
-    ];
-    this.isFog = /fog|smoke|mist|cloud/i.test(matPath) || (this.sizeMax * this.sizeScale > 160 && !this.isTrail);
-    this.glowSprite = createSoftGlowSprite(avgRgb);
-    this.skipUntexturedOversized = !this.texImg && this.isFog && this.sizeMax * this.sizeScale > 450;
-
-    if (!this.skipUntexturedOversized) {
-      const warmSec = Math.min(5, Number(def.starttime) || 1.5);
-      for (let t = 0; t < warmSec; t += 0.1) {
-        this.step(0.1);
-      }
-    }
-  }
-
-  _spawnOne() {
-    let lx;
-    let ly;
-    if (this.emitterName === 'boxrandom') {
-      lx = this.emitterOrigin[0] + randRange(-this.distMax[0], this.distMax[0]);
-      ly = this.emitterOrigin[1] + randRange(-this.distMax[1], this.distMax[1]);
-    } else {
-      const angle = Math.random() * Math.PI * 2;
-      const dx = randRange(this.distMin[0], this.distMax[0]);
-      const dy = randRange(this.distMin[1], this.distMax[1]);
-      lx = this.emitterOrigin[0] + Math.cos(angle) * dx * (this.directions[0] ?? 1);
-      ly = this.emitterOrigin[1] + Math.sin(angle) * dy * (this.directions[1] ?? 1);
-    }
-
-    const col = this.overrideColor || [
-      Math.round(randRange(this.colMin[0], this.colMax[0])),
-      Math.round(randRange(this.colMin[1], this.colMax[1])),
-      Math.round(randRange(this.colMin[2], this.colMax[2]))
-    ];
-
-    this.particles.push({
-      x: lx,
-      y: ly,
-      vx: randRange(this.velMin[0], this.velMax[0]) * this.speedMult,
-      vy: randRange(this.velMin[1], this.velMax[1]) * this.speedMult,
-      life: 0,
-      maxLife: randRange(this.lifeMin, this.lifeMax),
-      size: randRange(this.sizeMin, this.sizeMax) * this.sizeScale,
-      alpha: randRange(this.alphaMin, this.alphaMax) * this.overrideAlpha,
-      rgb: col,
-      oscPhase: Math.random() * Math.PI * 2,
-      oscFreq: this.oscillate ? randRange(this.oscillate.freqMin, this.oscillate.freqMax) : 1,
-      oscAmp: this.oscillate ? randRange(this.oscillate.scaleMin, this.oscillate.scaleMax) : 0
-    });
-  }
-
-  step(dt) {
-    if (this.skipUntexturedOversized) return;
-    this.emitAccum += this.rate * dt;
-    while (this.emitAccum >= 1 && this.particles.length < this.maxCount) {
-      this._spawnOne();
-      this.emitAccum -= 1;
-    }
-    if (this.emitAccum > 2) this.emitAccum = 0;
-
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.life += dt;
-      if (p.life >= p.maxLife) {
-        this.particles.splice(i, 1);
-        continue;
-      }
-      p.vx += this.gravity[0] * dt;
-      p.vy += this.gravity[1] * dt;
-
-      let ox = 0;
-      let oy = 0;
-      if (this.oscillate) {
-        const w = Math.sin(p.life * p.oscFreq + p.oscPhase) * p.oscAmp * dt;
-        ox = w * this.oscillate.mask[0];
-        oy = w * this.oscillate.mask[1];
-      }
-      p.x += p.vx * dt + ox;
-      p.y += p.vy * dt + oy;
-    }
-  }
-
-  draw(ctx, nodeMap, userProperties, fitScale, offsetX, offsetY, pxShiftX, pxShiftY) {
-    if (this.skipUntexturedOversized) return;
-    const xf = resolveWorldTransform(this.sceneObj, nodeMap, this.projW, this.projH, userProperties);
-    if (!xf.visible || xf.alpha <= 0) return;
-
-    const pDepth = parseVec(this.sceneObj.parallaxDepth, [1, 1]);
-    const sxAbs = Math.max(0.15, Math.min(4, Math.abs(xf.scaleX || 1)));
-    const syAbs = Math.max(0.15, Math.min(4, Math.abs(xf.scaleY || 1)));
-    const sAvg = (sxAbs + syAbs) * 0.5;
-
-    for (const p of this.particles) {
-      const t = p.life / p.maxLife;
-      let fade = 1;
-      if (t < this.fadeIn && this.fadeIn > 0) fade = t / this.fadeIn;
-      else if (t > this.fadeOut && this.fadeOut < 1) fade = Math.max(0, (1 - t) / (1 - this.fadeOut));
-
-      const wx = xf.x + p.x * (xf.scaleX || 1);
-      const wy = xf.y + p.y * (xf.scaleY || 1);
-      const cx = wx * fitScale + offsetX + pxShiftX * pDepth[0];
-      const cy = (this.projH - wy) * fitScale + offsetY + pxShiftY * pDepth[1];
-      const effAlpha = Math.max(0, Math.min(1, fade * p.alpha * xf.alpha));
-      if (effAlpha <= 0.005) continue;
-
-      ctx.save();
-      if (this.isTrail) {
-        const speedMag = Math.hypot(p.vx, p.vy);
-        if (speedMag < 5) {
-          ctx.restore();
-          continue;
-        }
-        const lenPx = Math.min(
-          this.trailMaxLen * fitScale,
-          Math.max(8 * fitScale, speedMag * this.trailLengthScale * sAvg * fitScale)
-        );
-        const dx = (p.vx * (xf.scaleX >= 0 ? 1 : -1)) / speedMag;
-        const dy = (-p.vy * (xf.scaleY >= 0 ? 1 : -1)) / speedMag;
-        const [r, g, b] = p.rgb;
-        const strokeAlpha = this.isRefractive ? Math.min(0.24, effAlpha * 0.45) : Math.min(0.6, effAlpha * 0.8);
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${strokeAlpha})`;
-        ctx.lineWidth = Math.max(1, Math.min(2.6, p.size * 0.14 * fitScale));
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx - dx * lenPx, cy - dy * lenPx);
-        ctx.stroke();
-        ctx.restore();
-        continue;
-      }
-
-      if (this.isRefractive) {
-        // Refractive screen droplets don't have opaque diffuse color; draw subtle glass glint only
-        const dropR = Math.max(3, Math.min(18, p.size * sAvg * fitScale * 0.28));
-        ctx.globalAlpha = Math.min(0.09, effAlpha * 0.14);
-        ctx.strokeStyle = 'rgba(220, 238, 255, 0.9)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(cx, cy, dropR, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-        continue;
-      }
-
-      if (this.isFog) {
-        const fogSize = Math.min(this.projW * 0.65 * fitScale, Math.max(24, p.size * sAvg * fitScale));
-        ctx.globalAlpha = Math.min(0.14, effAlpha * 0.35);
-        ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(this.texImg || this.glowSprite, cx - fogSize / 2, cy - fogSize / 2, fogSize, fogSize);
-        ctx.restore();
-        continue;
-      }
-
-      if (this.texImg) {
-        const r = Math.max(2, Math.min(96 * fitScale, p.size * sAvg * fitScale));
-        ctx.globalAlpha = Math.min(0.85, effAlpha * 0.8);
-        ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(this.texImg, cx - r / 2, cy - r / 2, r, r);
-      } else {
-        const r = Math.max(2, Math.min(28 * fitScale, p.size * sAvg * fitScale));
-        ctx.globalAlpha = Math.min(0.65, effAlpha * 0.5);
-        ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(this.glowSprite, cx - r / 2, cy - r / 2, r, r);
-      }
-      ctx.restore();
-    }
-  }
+function normLoosePath(raw) {
+  return String(raw || '')
+    .replace(/\\/g, '/')
+    .replace(/^scene_files\//i, '')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
 }
 
 /**
- * Renders basic 2D Wallpaper Engine Scenes (unpacked or from .pkg) onto a fullscreen Canvas,
- * supporting image/video layers, parent transforms, colorkey chroma-keying, parallax, and particles.
+ * Full WebGL2 Wallpaper Engine Scene renderer powered by WebWallGL (MIT),
+ * supporting HLSL->GLSL shaders, multi-pass FBO effects, .mdl puppet skeletons,
+ * particle systems, bloom, 128-band audio reactivity, and user properties.
+ * Falls back cleanly to LegacySceneStage for older pre-1.4.1 manifest-only imports.
  */
 export class SceneStage {
   constructor(container) {
     this.container = container;
-    this.urlPool = new ObjectUrlPool();
-    this.canvas = null;
-    this.ctx = null;
-    this.rafId = null;
-    this.videos = [];
-
-    this.manifest = null;
-    this.nodeMap = new Map();
-    this.layers = [];
-    this.particleSystems = [];
+    this.stageHost = null;
+    this.player = null;
+    this.legacy = null;
 
     this.parallaxEnabled = true;
     this.particlesEnabled = true;
+    this.particlesQuality = 'high';
+    this.postProcessing = 'high';
+    this.antiAliasing = 'off';
+    this.fitMode = 'cover';
+    this.fpsLimit = 60;
+    this.renderScale = 0;
+    this.bakeCache = true;
+    this.soundMuted = true;
+    this.soundVolume = 0.5;
     this.hiddenBehavior = 'pause';
     this.manualPaused = false;
     this.unloadedDueToHidden = false;
     this.cachedMountArgs = null;
+    this.userProperties = {};
+    this.propertiesSchema = null;
+    this.workshopId = null;
+    this._watchdogTimer = null;
+    this._recoveryTimer = null;
+    this._contextLost = false;
+    this._recovering = false;
 
-    this.mouseX = 0.5;
-    this.mouseY = 0.5;
-    this.targetMouseX = 0.5;
-    this.targetMouseY = 0.5;
-    this.elapsed = 0;
-    this.lastTime = 0;
+    this._mediaControls = {};
+    this._mediaSource = createMediaSource(
+      { hasMedia: false, state: 0 },
+      {
+        play: () => this._mediaControls.play?.(),
+        pause: () => this._mediaControls.pause?.(),
+        playPause: () => this._mediaControls.playPause?.(),
+        skipNext: () => this._mediaControls.skipNext?.(),
+        skipPrevious: () => this._mediaControls.skipPrevious?.()
+      }
+    );
+
+    this.latestAudio = {
+      left: new Float32Array(64),
+      right: new Float32Array(64)
+    };
 
     this._onPointerMove = (e) => {
-      if (!this.parallaxEnabled) return;
-      this.targetMouseX = e.clientX / Math.max(1, window.innerWidth);
-      this.targetMouseY = e.clientY / Math.max(1, window.innerHeight);
+      if (!this.player || !this.parallaxEnabled) return;
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const u = Math.max(0, Math.min(1, e.clientX / w));
+      const v = Math.max(0, Math.min(1, e.clientY / h));
+      try {
+        this.player.pushPointer(u, v, e.buttons || 0);
+      } catch (_) {}
     };
-    this._onResize = () => this._resizeCanvas();
   }
 
-  async mount(manifest, assetMap, userProperties = {}) {
-    this.destroy();
-    this.cachedMountArgs = { manifest, assetMap, userProperties };
-    this.manifest = manifest;
+  sendAudioFrame(frame) {
+    if (this.legacy) return;
+    if (!frame || frame.length < 128) {
+      this.latestAudio.left.fill(0);
+      this.latestAudio.right.fill(0);
+      return;
+    }
+    for (let i = 0; i < 64; i++) {
+      this.latestAudio.left[i] = Math.max(0, Math.min(1, Number(frame[i]) || 0));
+      this.latestAudio.right[i] = Math.max(0, Math.min(1, Number(frame[64 + i]) || 0));
+    }
+  }
 
-    if (document.visibilityState === 'hidden' && this.hiddenBehavior === 'unload') {
+  async mount(manifestOrNull, assetMap, userProperties = {}, options = {}) {
+    this.destroy();
+    this.cachedMountArgs = { manifestOrNull, assetMap, userProperties, options };
+    this.userProperties = { ...(userProperties || {}) };
+    this.propertiesSchema = options.propertiesSchema || null;
+    this.workshopId = options.workshopId || null;
+
+    if (document.visibilityState === 'hidden' && this.hiddenBehavior !== 'keep') {
       this.unloadedDueToHidden = true;
       return;
     }
 
-    await this._buildAndStart(manifest, assetMap, userProperties);
+    await this._buildAndStart(manifestOrNull, assetMap, this.userProperties, options);
   }
 
-  async _buildAndStart(manifest, assetMap, userProperties) {
-    const canvas = document.createElement('canvas');
-    canvas.className = 'stage-web';
-    canvas.style.pointerEvents = 'none';
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.container.appendChild(canvas);
+  async _buildAndStart(manifestOrNull, assetMap, userProperties, options = {}) {
+    const pkgAsset = assetMap.get('__scene_pkg.pkg');
+    const looseFiles = [];
+    if (!pkgAsset) {
+      for (const [k, v] of assetMap.entries()) {
+        if (k.startsWith('scene_files/')) {
+          looseFiles.push([normLoosePath(k).toLowerCase(), v]);
+        }
+      }
+    }
+
+    if (!pkgAsset && looseFiles.length === 0) {
+      // Legacy pre-WebWallGL scene entry stored with __scene_manifest.json
+      if (!manifestOrNull) return;
+      this.legacy = new LegacySceneStage(this.container);
+      this.legacy.setParallaxEnabled(this.parallaxEnabled);
+      this.legacy.setParticlesEnabled(this.particlesEnabled);
+      this.legacy.setHiddenBehavior(this.hiddenBehavior);
+      this.legacy.setManualPaused(this.manualPaused);
+      await this.legacy.mount(manifestOrNull, assetMap, userProperties);
+      return;
+    }
+
+    let projectJson = null;
+    const projAsset = assetMap.get('__project.json');
+    if (projAsset?.blob) {
+      try {
+        projectJson = JSON.parse(await projAsset.blob.text());
+      } catch (_) {
+        projectJson = null;
+      }
+    }
+
+    const sourceKey = this.workshopId ? `wallengine/${this.workshopId}` : 'wallengine/local';
+    let source;
+
+    if (pkgAsset) {
+      const pkgBuf = await pkgAsset.blob.arrayBuffer();
+      source = bytesSource(pkgBuf, projectJson, sourceKey);
+    } else {
+      const fileByLower = new Map(looseFiles);
+      const byteCache = new Map();
+      const entryRel = normLoosePath(options.entryFile || 'scene.json') || 'scene.json';
+
+      source = {
+        key: sourceKey,
+        async project() {
+          return projectJson;
+        },
+        async scenePkg() {
+          throw new Error('Loose directory scene has no .pkg container');
+        },
+        async sceneDir() {
+          return {
+            entry: entryRel,
+            async read(name) {
+              const norm = normLoosePath(name).toLowerCase();
+              if (!norm) return null;
+              if (byteCache.has(norm)) return byteCache.get(norm);
+              const asset = fileByLower.get(norm);
+              if (!asset?.blob) return null;
+              const bytes = new Uint8Array(await asset.blob.arrayBuffer());
+              byteCache.set(norm, bytes);
+              return bytes;
+            }
+          };
+        }
+      };
+    }
+
+    const host = document.createElement('div');
+    host.className = 'stage-web';
+    host.style.pointerEvents = 'none';
+    this.stageHost = host;
+    this.container.appendChild(host);
 
     window.addEventListener('pointermove', this._onPointerMove);
-    window.addEventListener('resize', this._onResize);
-    this._resizeCanvas();
 
-    const scene = manifest.sceneJson || {};
-    const proj = scene.general?.orthogonalprojection;
-    this.projW = Number(proj?.width) || Number(manifest.inferredWidth) || 1920;
-    this.projH = Number(proj?.height) || Number(manifest.inferredHeight) || 1080;
+    const effectiveParticles = this.particlesEnabled ? this.particlesQuality : 'off';
+    const effectiveVolume = this.soundMuted ? 0 : Math.max(0, Math.min(1, Number(this.soundVolume) || 0));
 
-    const clearRgb = parseVec(scene.general?.clearcolor, [0.03, 0.04, 0.08]).map((c) => Math.round(c * 255));
-    this.clearColor = `rgb(${clearRgb[0]}, ${clearRgb[1]}, ${clearRgb[2]})`;
-    this.userProperties = userProperties || {};
-
-    this.nodeMap = new Map();
-    for (const [id, node] of Object.entries(manifest.nodes || {})) {
-      this.nodeMap.set(String(id), node);
+    let instance = null;
+    try {
+      instance = await mountWebWallGL(host, {
+        source,
+        fit: VALID_FITS.has(this.fitMode) ? this.fitMode : 'cover',
+        scripts: true,
+        autoQuality: true,
+        fadeIn: false,
+        bake: Boolean(this.bakeCache),
+        fps: Number(this.fpsLimit) || 60,
+        renderDpr: Number(this.renderScale) > 0 ? Number(this.renderScale) : 0,
+        muted: effectiveVolume <= 0,
+        volume: effectiveVolume,
+        media: this._mediaSource,
+        properties: userProperties || {},
+        quality: {
+          antiAliasing: VALID_AA.has(this.antiAliasing) ? this.antiAliasing : 'off',
+          particles: VALID_PARTICLES.has(effectiveParticles) ? effectiveParticles : 'high',
+          postProcessing: VALID_POST.has(this.postProcessing) ? this.postProcessing : 'high'
+        },
+        audio: {
+          snapshot: () => this.latestAudio
+        },
+        onError: (err) => {
+          console.warn('[WallEngine] WebWallGL error:', err);
+          const msg = String(err?.name || '') + ' ' + String(err?.message || err || '');
+          if (/ContextLost|webgl/i.test(msg)) {
+            this._contextLost = true;
+            this._scheduleContextRecovery();
+          }
+        },
+        onDiagnostic: (msg, level) => {
+          if (level === 'error' || level === 'warn') {
+            console.warn(`[WallEngine] WebWallGL (${level}):`, msg);
+          }
+        }
+      });
+    } catch (err) {
+      if (host.parentElement) host.remove();
+      if (this.stageHost === host) this.stageHost = null;
+      throw err;
     }
 
-    this.layers = [];
-    this.particleSystems = [];
+    // If destroy() or another mount() happened while awaiting mountWebWallGL
+    if (this.stageHost !== host) {
+      try {
+        instance.destroy({ releasePkgCache: true });
+      } catch (_) {}
+      return;
+    }
 
-    for (const layerDesc of manifest.layers || []) {
-      const asset = layerDesc.textureAssetPath ? assetMap.get(layerDesc.textureAssetPath) : null;
-      if (!asset) continue;
+    this.player = instance;
+    this._contextLost = false;
+    this._recovering = false;
+    if (instance?.canvas) {
+      instance.canvas.addEventListener('webglcontextlost', () => {
+        this._contextLost = true;
+        this._scheduleContextRecovery();
+      });
+      instance.canvas.addEventListener('webglcontextrestored', () => {
+        this._contextLost = false;
+        this._scheduleContextRecovery(50);
+      });
+    }
+    this._syncVolume();
+    this._syncPausedState();
+    this._syncQuality();
+    this._startWatchdog();
+  }
 
-      const colorkeyCfg = extractColorkeyEffect(layerDesc.sceneObj || {});
-      if (asset.mimeType.startsWith('video/')) {
-        const video = document.createElement('video');
-        video.autoplay = true;
-        video.loop = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.src = this.urlPool.create(asset.blob);
-        video.play().catch(() => {});
-        this.videos.push(video);
-        this.layers.push({
-          ...layerDesc,
-          mediaEl: video,
-          isVideo: true,
-          colorkeyCfg,
-          keyCache: colorkeyCfg ? {} : null
-        });
+  _syncQuality() {
+    if (!this.player) return;
+    const effectiveParticles = this.particlesEnabled ? this.particlesQuality : 'off';
+    try {
+      this.player.setQuality({
+        antiAliasing: VALID_AA.has(this.antiAliasing) ? this.antiAliasing : 'off',
+        particles: VALID_PARTICLES.has(effectiveParticles) ? effectiveParticles : 'high',
+        postProcessing: VALID_POST.has(this.postProcessing) ? this.postProcessing : 'high'
+      });
+    } catch (_) {}
+  }
+
+  _syncVolume() {
+    if (!this.player) return;
+    const effectiveVolume = this.soundMuted ? 0 : Math.max(0, Math.min(1, Number(this.soundVolume) || 0));
+    try {
+      this.player.setVolume(effectiveVolume);
+    } catch (_) {}
+  }
+
+  applySettings(settings = {}) {
+    if (!settings || typeof settings !== 'object') return;
+    if ('parallaxEnabled' in settings) {
+      this.setParallaxEnabled(settings.parallaxEnabled);
+    }
+    if ('particlesQuality' in settings || 'particlesEnabled' in settings) {
+      const nextPq = normalizeParticlesQuality(settings);
+      this.particlesQuality = nextPq;
+      this.particlesEnabled = nextPq !== 'off';
+      if (this.legacy) this.legacy.setParticlesEnabled(this.particlesEnabled);
+      this._syncQuality();
+    }
+    if ('postProcessing' in settings && VALID_POST.has(settings.postProcessing)) {
+      this.postProcessing = settings.postProcessing;
+      this._syncQuality();
+    }
+    if ('antiAliasing' in settings && VALID_AA.has(settings.antiAliasing)) {
+      this.antiAliasing = settings.antiAliasing;
+      this._syncQuality();
+    }
+    if ('fitMode' in settings && VALID_FITS.has(settings.fitMode)) {
+      this.fitMode = settings.fitMode;
+      try { this.player?.setFit?.(this.fitMode); } catch (_) {}
+    }
+    if ('fpsLimit' in settings) {
+      const nextFps = Math.max(15, Math.min(144, Number(settings.fpsLimit) || 60));
+      this.fpsLimit = nextFps;
+      try { this.player?.setFps?.(nextFps); } catch (_) {}
+    }
+    if ('bakeCache' in settings) {
+      this.bakeCache = Boolean(settings.bakeCache);
+    }
+    if ('renderScale' in settings) {
+      const nextDpr = Number(settings.renderScale) > 0 ? Number(settings.renderScale) : 0;
+      const changed = Math.abs(nextDpr - this.renderScale) > 0.001;
+      this.renderScale = nextDpr;
+      if (changed && this.player) {
+        try { this.player.setRenderDpr(nextDpr); } catch (_) {}
+      }
+    }
+    if ('soundMuted' in settings || 'soundVolume' in settings) {
+      if ('soundMuted' in settings) this.soundMuted = Boolean(settings.soundMuted);
+      if ('soundVolume' in settings) this.soundVolume = Math.max(0, Math.min(1, Number(settings.soundVolume) || 0));
+      this._syncVolume();
+    }
+    if ('hiddenBehavior' in settings) {
+      this.setHiddenBehavior(settings.hiddenBehavior);
+    }
+  }
+
+  setMediaControls(controls = {}) {
+    this._mediaControls = { ...(controls || {}) };
+  }
+
+  setMediaState(snap) {
+    if (!snap || !snap.hasMedia) {
+      this._mediaSource.set({
+        hasMedia: false,
+        state: 0,
+        title: '',
+        artist: '',
+        album: '',
+        albumArtist: '',
+        position: 0,
+        duration: 0,
+        hasThumbnail: false,
+        thumbnail: ''
+      });
+    } else {
+      const thumbUrl = snap.thumbnail || '';
+      this._mediaSource.set({
+        hasMedia: true,
+        state: Number(snap.state ?? 0),
+        title: snap.title || '',
+        artist: snap.artist || '',
+        album: snap.album || '',
+        albumArtist: snap.albumArtist || snap.artist || '',
+        position: Number(snap.position) || 0,
+        duration: Number(snap.duration) || 0,
+        hasThumbnail: Boolean(thumbUrl),
+        thumbnail: thumbUrl,
+        primaryColor: parseHexToMediaColor(snap.primaryColor, [0.22, 0.74, 0.97]),
+        secondaryColor: parseHexToMediaColor(snap.secondaryColor, [0.51, 0.55, 0.97]),
+        tertiaryColor: parseHexToMediaColor(snap.tertiaryColor, [0.12, 0.16, 0.23]),
+        textColor: parseHexToMediaColor(snap.textColor, [0.97, 0.98, 0.99]),
+        highContrastColor: parseHexToMediaColor(snap.highContrastColor, [1, 1, 1]),
+        ...(typeof snap.trackIndex === 'number' ? { trackIndex: snap.trackIndex } : {})
+      });
+    }
+    if (this.player) {
+      try { this.player.setMedia(this._mediaSource); } catch (_) {}
+    }
+  }
+
+  getStats() {
+    if (!this.player) return null;
+    try {
+      return {
+        frame: this.player.stats || null,
+        quality: this.player.getQuality?.() || null
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _syncPausedState() {
+    const paused =
+      this.manualPaused || (this.hiddenBehavior === 'pause' && document.visibilityState === 'hidden');
+    if (this.legacy) {
+      this.legacy.setManualPaused(this.manualPaused);
+      return;
+    }
+    if (!this.player) return;
+    try {
+      const wantPaused = Boolean(paused);
+      if (wantPaused) {
+        if (!this.player.paused) this.player.pause();
       } else {
-        const img = await this._loadImg(asset.blob);
-        if (img) {
-          this.layers.push({
-            ...layerDesc,
-            mediaEl: img,
-            isVideo: false,
-            colorkeyCfg,
-            keyCache: colorkeyCfg ? {} : null
-          });
+        const st = this.player.stats;
+        if (this.player.paused || (st && !st.running && !st.idle)) {
+          this.player.resume();
         }
       }
-    }
-
-    for (const pDesc of manifest.particles || []) {
-      const asset = pDesc.textureAssetPath ? assetMap.get(pDesc.textureAssetPath) : null;
-      const texImg = asset ? await this._loadImg(asset.blob) : null;
-      this.particleSystems.push(new ParticleEmitterInstance(pDesc, texImg, this.projW, this.projH));
-    }
-
-    this.lastTime = performance.now();
-    const tick = (now) => {
-      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
-      this.lastTime = now;
-      const paused = this.manualPaused || (this.hiddenBehavior === 'pause' && document.visibilityState === 'hidden');
-      if (!paused) {
-        this.elapsed += dt;
-        this._renderFrame(dt);
-      }
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+    } catch (_) {}
   }
 
-  _loadImg(blob) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      const url = this.urlPool.create(blob);
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = url;
-    });
-  }
-
-  _resizeCanvas() {
-    if (!this.canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    this.canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-    this.canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
-  }
-
-  _renderFrame(dt) {
-    const ctx = this.ctx;
-    if (!ctx || !this.canvas) return;
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-
-    ctx.fillStyle = this.clearColor || '#050814';
-    ctx.fillRect(0, 0, cw, ch);
-
-    this.mouseX += (this.targetMouseX - this.mouseX) * 0.08;
-    this.mouseY += (this.targetMouseY - this.mouseY) * 0.08;
-
-    const fitScale = Math.max(cw / this.projW, ch / this.projH);
-    const drawnProjW = this.projW * fitScale;
-    const drawnProjH = this.projH * fitScale;
-    const offsetX = (cw - drawnProjW) / 2;
-    const offsetY = (ch - drawnProjH) / 2;
-
-    const parallaxAmp = this.parallaxEnabled ? Math.min(cw, ch) * 0.025 : 0;
-    const pxShiftX = (0.5 - this.mouseX) * parallaxAmp;
-    const pxShiftY = (0.5 - this.mouseY) * parallaxAmp;
-
-    for (const layer of this.layers) {
-      const obj = layer.sceneObj || {};
-      const media = layer.mediaEl;
-      if (isIgnoredRuntimeLayer(obj, media)) continue;
-      if (layer.isVideo && media.readyState < 2) continue;
-
-      const xf = resolveWorldTransform(obj, this.nodeMap, this.projW, this.projH, this.userProperties);
-      if (!xf.visible || xf.alpha <= 0) continue;
-
-      const size = parseVec(obj.size, [
-        media.videoWidth || media.naturalWidth || this.projW,
-        media.videoHeight || media.naturalHeight || this.projH
-      ]);
-      const pDepth = parseVec(obj.parallaxDepth, [1, 1]);
-
-      const cx = xf.x * fitScale + offsetX + pxShiftX * pDepth[0];
-      const cy = (this.projH - xf.y) * fitScale + offsetY + pxShiftY * pDepth[1];
-      const dw = size[0] * Math.abs(xf.scaleX) * fitScale;
-      const dh = size[1] * Math.abs(xf.scaleY) * fitScale;
-
-      let drawTarget = media;
-      if (layer.colorkeyCfg && layer.keyCache) {
-        drawTarget = renderChromaKeyed(media, layer.isVideo, layer.colorkeyCfg, layer.keyCache);
-        if (!drawTarget) continue;
+  _startWatchdog() {
+    this._stopWatchdog();
+    this._watchdogTimer = window.setInterval(() => {
+      if (!this.cachedMountArgs || this.manualPaused) return;
+      if (document.visibilityState !== 'visible') return;
+      if (this.unloadedDueToHidden) {
+        this.handleVisibilityChange().catch(() => {});
+        return;
       }
-
-      ctx.save();
-      ctx.globalAlpha = xf.alpha;
-      if (layer.blending === 'additive' || obj.colorBlendMode === 1 || obj.colorBlendMode === 11) {
-        ctx.globalCompositeOperation = 'lighter';
+      if (this.legacy) return;
+      if (this._contextLost) {
+        this._scheduleContextRecovery(50);
+        return;
       }
-      ctx.translate(cx, cy);
-      if (xf.rotZ) ctx.rotate(-xf.rotZ);
-      if (xf.flipX || xf.scaleX < 0 || xf.scaleY < 0) {
-        ctx.scale((xf.flipX ? -1 : 1) * (xf.scaleX < 0 ? -1 : 1), xf.scaleY < 0 ? -1 : 1);
-      }
-
-      const effects = Array.isArray(obj.effects) ? obj.effects : [];
-      const hasWater = effects.some((e) => /waterwaves|ripple/i.test(e.file || ''));
-      const hasVhs = effects.some((e) => /vhs/i.test(e.file || ''));
-      const hasScroll = effects.find((e) => /scroll/i.test(e.file || ''));
-
-      if (hasWater) {
-        const waveScale = 1 + 0.008 * Math.sin(this.elapsed * 1.4);
-        ctx.scale(waveScale, waveScale);
-      }
-
-      if (hasScroll) {
-        const sx = Number(hasScroll.passes?.[0]?.constantshadervalues?.speedx?.value ?? hasScroll.passes?.[0]?.constantshadervalues?.speedx ?? 0.2);
-        const shift = (this.elapsed * sx * 120) % dw;
-        ctx.drawImage(drawTarget, -dw / 2 + shift, -dh / 2, dw, dh);
-        ctx.drawImage(drawTarget, -dw / 2 + shift - dw, -dh / 2, dw, dh);
-      } else {
-        ctx.drawImage(drawTarget, -dw / 2, -dh / 2, dw, dh);
-      }
-
-      if (hasVhs) {
-        ctx.globalAlpha = 0.09 * xf.alpha;
-        ctx.fillStyle = '#000000';
-        const step = Math.max(4, Math.round(ch / 180));
-        const phase = Math.floor(this.elapsed * 24) % step;
-        for (let y = -dh / 2 + phase; y < dh / 2; y += step * 2) {
-          ctx.fillRect(-dw / 2, y, dw, 1.5);
+      if (!this.player) return;
+      try {
+        const gl = this.player.canvas?.getContext?.('webgl2');
+        if (gl && gl.isContextLost()) {
+          this._contextLost = true;
+          this._scheduleContextRecovery(50);
+          return;
         }
-      }
-      ctx.restore();
-    }
+        const st = this.player.stats;
+        if (this.player.paused || (st && !st.running && !st.idle && !st.occluded)) {
+          this.player.resume();
+        }
+      } catch (_) {}
+    }, 1500);
+  }
 
-    if (this.particlesEnabled) {
-      for (const ps of this.particleSystems) {
-        ps.step(dt);
-        ps.draw(ctx, this.nodeMap, this.userProperties, fitScale, offsetX, offsetY, pxShiftX, pxShiftY);
-      }
+  _stopWatchdog() {
+    if (this._watchdogTimer !== null) {
+      clearInterval(this._watchdogTimer);
+      this._watchdogTimer = null;
     }
+  }
+
+  _scheduleContextRecovery(delayMs = 300) {
+    if (this._recoveryTimer !== null || this._recovering) return;
+    if (!this.cachedMountArgs || this.unloadedDueToHidden) return;
+    this._recoveryTimer = window.setTimeout(async () => {
+      this._recoveryTimer = null;
+      if (this._recovering || !this.cachedMountArgs || this.unloadedDueToHidden) return;
+      if (document.visibilityState !== 'visible') return;
+      const saved = this.cachedMountArgs;
+      this._recovering = true;
+      try {
+        this.destroy();
+        this._recovering = true;
+        this.cachedMountArgs = saved;
+        await this._buildAndStart(saved.manifestOrNull, saved.assetMap, saved.userProperties, saved.options);
+      } catch (e) {
+        console.warn('[WallEngine] WebGL context recovery failed:', e);
+      } finally {
+        this._recovering = false;
+      }
+    }, delayMs);
   }
 
   setParallaxEnabled(enabled) {
     this.parallaxEnabled = Boolean(enabled);
+    if (this.legacy) {
+      this.legacy.setParallaxEnabled(this.parallaxEnabled);
+      return;
+    }
+    if (!this.parallaxEnabled && this.player) {
+      try {
+        this.player.pushPointer(0.5, 0.5, 0);
+      } catch (_) {}
+    }
   }
 
   setParticlesEnabled(enabled) {
     this.particlesEnabled = Boolean(enabled);
+    if (!this.particlesEnabled) {
+      this.particlesQuality = 'off';
+    } else if (this.particlesQuality === 'off') {
+      this.particlesQuality = 'high';
+    }
+    if (this.legacy) {
+      this.legacy.setParticlesEnabled(this.particlesEnabled);
+      return;
+    }
+    this._syncQuality();
   }
 
   setHiddenBehavior(behavior) {
     this.hiddenBehavior = behavior || 'pause';
+    if (this.legacy) {
+      this.legacy.setHiddenBehavior(this.hiddenBehavior);
+      return;
+    }
     this.handleVisibilityChange();
   }
 
   setManualPaused(paused) {
     this.manualPaused = Boolean(paused);
-    this._syncVideosPlayback();
+    if (this.legacy) {
+      this.legacy.setManualPaused(this.manualPaused);
+      return;
+    }
+    this._syncPausedState();
   }
 
   updateProperties(props) {
@@ -792,80 +542,91 @@ export class SceneStage {
     if (this.cachedMountArgs) {
       this.cachedMountArgs.userProperties = this.userProperties;
     }
-  }
-
-  getBoundPropertyKeys() {
-    const keys = new Set();
-    const scanProp = (prop) => {
-      if (prop && typeof prop === 'object' && !Array.isArray(prop) && prop.user) {
-        const name = typeof prop.user === 'string' ? prop.user : prop.user?.name;
-        if (name) keys.add(name);
-      }
-    };
-    const scanObj = (o) => {
-      if (!o || typeof o !== 'object') return;
-      scanProp(o.visible);
-      scanProp(o.alpha);
-    };
-    for (const l of this.layers) scanObj(l.sceneObj);
-    for (const p of this.particleSystems) scanObj(p.sceneObj);
-    for (const n of this.nodeMap.values()) scanObj(n);
-    return keys;
-  }
-
-  _syncVideosPlayback() {
-    const paused = this.manualPaused || (this.hiddenBehavior === 'pause' && document.visibilityState === 'hidden');
-    for (const v of this.videos) {
-      if (paused) v.pause();
-      else v.play().catch(() => {});
+    if (this.legacy) {
+      this.legacy.updateProperties(props);
+      return;
     }
+    if (this.player) {
+      try {
+        this.player.setProperties(props || {});
+      } catch (_) {}
+    }
+  }
+
+  getBoundPropertyKeys(schema = null) {
+    if (this.legacy) {
+      return this.legacy.getBoundPropertyKeys();
+    }
+    const targetSchema = schema || this.propertiesSchema;
+    if (targetSchema && typeof targetSchema === 'object') {
+      return new Set(Object.keys(targetSchema));
+    }
+    return new Set();
   }
 
   async handleVisibilityChange() {
     if (!this.cachedMountArgs) return;
+    if (this.legacy) {
+      await this.legacy.handleVisibilityChange();
+      return;
+    }
     const isHidden = document.visibilityState === 'hidden';
 
     if (this.hiddenBehavior === 'unload') {
-      if (isHidden && this.canvas) {
+      if (isHidden && this.stageHost) {
         const saved = this.cachedMountArgs;
         this.destroy();
         this.cachedMountArgs = saved;
         this.unloadedDueToHidden = true;
       } else if (!isHidden && this.unloadedDueToHidden) {
         this.unloadedDueToHidden = false;
-        const { manifest, assetMap, userProperties } = this.cachedMountArgs;
-        await this._buildAndStart(manifest, assetMap, userProperties);
+        const { manifestOrNull, assetMap, userProperties, options } = this.cachedMountArgs;
+        await this._buildAndStart(manifestOrNull, assetMap, userProperties, options);
       }
       return;
     }
 
-    this._syncVideosPlayback();
+    if (!isHidden && this.unloadedDueToHidden) {
+      this.unloadedDueToHidden = false;
+      const { manifestOrNull, assetMap, userProperties, options } = this.cachedMountArgs;
+      await this._buildAndStart(manifestOrNull, assetMap, userProperties, options);
+      return;
+    }
+
+    if (!isHidden && this._contextLost) {
+      this._scheduleContextRecovery(50);
+      return;
+    }
+
+    this._syncPausedState();
   }
 
   destroy() {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
     window.removeEventListener('pointermove', this._onPointerMove);
-    window.removeEventListener('resize', this._onResize);
-    for (const v of this.videos) {
+    this._stopWatchdog();
+    if (this._recoveryTimer !== null) {
+      clearTimeout(this._recoveryTimer);
+      this._recoveryTimer = null;
+    }
+    this._contextLost = false;
+    this._recovering = false;
+    this.cachedMountArgs = null;
+    if (this.legacy) {
+      this.legacy.destroy();
+      this.legacy = null;
+    }
+    if (this.player) {
       try {
-        v.pause();
-        v.removeAttribute('src');
-        v.load();
+        this.player.destroy({ releasePkgCache: true });
       } catch (_) {}
+      this.player = null;
     }
-    this.videos = [];
-    if (this.canvas) {
-      this.canvas.remove();
-      this.canvas = null;
-      this.ctx = null;
+    if (this.stageHost) {
+      this.stageHost.remove();
+      this.stageHost = null;
     }
-    this.urlPool.revokeAll();
-    this.nodeMap.clear();
-    this.layers = [];
-    this.particleSystems = [];
+    this.latestAudio.left.fill(0);
+    this.latestAudio.right.fill(0);
     this.unloadedDueToHidden = false;
   }
 }

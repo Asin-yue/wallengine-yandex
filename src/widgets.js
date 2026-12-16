@@ -1349,4 +1349,36 @@ export class NewTabWidgetsController {
 
     this.mediaSettingsSection.appendChild(card);
   }
+
+  exportState() {
+    return {
+      widgetsConfig: mergeConfig(this.config),
+      pinnedSites: this.pinnedSites.map((p, idx) => ({
+        id: String(p.id || `pin_${idx}`),
+        title: String(p.title || ''),
+        url: String(p.url || ''),
+        order: Number.isFinite(Number(p.order)) ? Number(p.order) : idx
+      }))
+    };
+  }
+
+  async importState(data) {
+    if (!data || typeof data !== 'object') return;
+    if (data.widgetsConfig && typeof data.widgetsConfig === 'object') {
+      this.config = mergeConfig(data.widgetsConfig);
+      await this._saveConfig(true);
+    }
+    if (Array.isArray(data.pinnedSites)) {
+      this.pinnedSites = data.pinnedSites
+        .filter((p) => p && typeof p.url === 'string' && p.url.trim())
+        .map((p, idx) => ({
+          id: String(p.id || `pin_${Date.now()}_${idx}`),
+          title: String(p.title || p.url).slice(0, 80),
+          url: String(p.url).trim(),
+          order: idx
+        }));
+      await this._savePins();
+    }
+    this.renderAll();
+  }
 }

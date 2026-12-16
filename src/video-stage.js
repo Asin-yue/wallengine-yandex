@@ -12,6 +12,7 @@ export class VideoStage {
     this.video = null;
     this.manualPaused = false;
     this.autoPauseOnHidden = true;
+    this._playRetryTimer = null;
     this.settings = {
       fitMode: 'cover',
       muted: true,
@@ -53,18 +54,30 @@ export class VideoStage {
   }
 
   async _safePlay() {
+    if (this._playRetryTimer !== null) {
+      clearTimeout(this._playRetryTimer);
+      this._playRetryTimer = null;
+    }
     if (!this.video) return;
     try {
       await this.video.play();
     } catch (_) {
       // Browser autoplay policy blocked unmuted playback before user gesture
-      if (!this.video.muted) {
+      if (this.video && !this.video.muted) {
         this.video.muted = true;
         this.settings.muted = true;
-        try {
-          await this.video.play();
-        } catch (__) {
-          // Ignore if tab is backgrounded
+      }
+      try {
+        if (this.video) await this.video.play();
+      } catch (__) {
+        // Firefox may transiently suspend media decode right while restoring a minimized window
+        if (this.video && document.visibilityState === 'visible' && !this.manualPaused && this.video.paused) {
+          this._playRetryTimer = window.setTimeout(() => {
+            this._playRetryTimer = null;
+            if (this.video && document.visibilityState === 'visible' && !this.manualPaused && this.video.paused) {
+              this.video.play().catch(() => {});
+            }
+          }, 250);
         }
       }
     }
@@ -141,6 +154,10 @@ export class VideoStage {
   }
 
   destroy() {
+    if (this._playRetryTimer !== null) {
+      clearTimeout(this._playRetryTimer);
+      this._playRetryTimer = null;
+    }
     if (this.video) {
       try {
         this.video.pause();
