@@ -187,6 +187,7 @@
               <div class="library-controls">
                 <div class="segmented" role="group" aria-label="Filter">
                   <button class="seg-btn active" data-filter="all" type="button" data-i18n="filterAll">Все</button>
+                  <button class="seg-btn" data-filter="fav" type="button" data-i18n-title="filterFavTitle" title="Избранные обои">★</button>
                   <button class="seg-btn" data-filter="web" type="button">Web</button>
                   <button class="seg-btn" data-filter="video" type="button">Video</button>
                   <button class="seg-btn" data-filter="scene" type="button">Scene</button>
@@ -199,6 +200,29 @@
                   placeholder="Поиск по названию или тегам..."
                   autocomplete="off"
                 />
+                <div class="library-tools-row">
+                  <select id="library-sort" class="control-select library-sort-select" data-i18n-title="librarySortTitle" title="Сортировка библиотеки">
+                    <option value="favorites" data-i18n="sortFavorites">★ Сначала избранные</option>
+                    <option value="newest" data-i18n="sortNewest">🕒 Сначала новые</option>
+                    <option value="title" data-i18n="sortTitle">🔤 По названию</option>
+                    <option value="type" data-i18n="sortType">🧩 По типу</option>
+                  </select>
+                  <button id="btn-random-wallpaper" class="btn btn-xs" type="button" data-i18n="btnRandomWallpaper" data-i18n-title="btnRandomTitle" title="Выбрать случайные обои">🎲 Случайные</button>
+                </div>
+                <div class="playlist-row">
+                  <select id="playlist-mode" class="control-select" data-i18n-title="playlistModeTitle" title="Автосмена обоев">
+                    <option value="off" data-i18n="playlistOff">Автосмена: Выкл</option>
+                    <option value="newtab" data-i18n="playlistNewTab">На каждой вкладке</option>
+                    <option value="15" data-i18n="playlist15">Каждые 15 мин</option>
+                    <option value="30" data-i18n="playlist30">Каждые 30 мин</option>
+                    <option value="60" data-i18n="playlist60">Каждый час</option>
+                  </select>
+                  <select id="playlist-source" class="control-select" data-i18n-title="playlistSourceTitle" title="Источник для автосмены">
+                    <option value="all" data-i18n="playlistSourceAll">Все обои</option>
+                    <option value="fav" data-i18n="playlistSourceFav">★ Избранные</option>
+                    <option value="filter" data-i18n="playlistSourceFilter">Текущий фильтр</option>
+                  </select>
+                </div>
               </div>
 
               <div class="library-meta-row">
@@ -407,6 +431,7 @@
         <div id="sec-body-menu-theme" class="accordion-collapse">
           <div class="accordion-inner">
             <div id="menu-theme-section" class="accordion-inner-content"></div>
+            <div id="profile-backup-section" class="accordion-inner-content profile-backup-wrap"></div>
           </div>
         </div>
       </section>

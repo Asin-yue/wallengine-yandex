@@ -1,8 +1,8 @@
-# WallEngine — Live Wallpapers (Yandex Browser MV3) v1.4.1
+# WallEngine — Live Wallpapers (Yandex Browser MV3) v1.5.0
 
-**Русский** | [English](#wallengine--live-wallpapers-yandex-browser-mv3-v141-en)
+**Русский** | [English](#wallengine--live-wallpapers-yandex-browser-mv3-v150-en)
 
-Живые обои в стиле **Wallpaper Engine** (`Web`, `Video`, базовый `2D Scene`) на Новой вкладке **Яндекс Браузера** и в поисковиках — полностью офлайн, без сторонних программ, без доступа к истории и со встроенной блокировкой «Промо» в поиске Яндекса.
+Живые обои в стиле **Wallpaper Engine** (`Web`, `Video`, полноценный `WebGL2 Scene` через **WebWallGL**) на Новой вкладке **Яндекс Браузера** и в поисковиках — полностью офлайн, без сторонних программ, без доступа к истории и со встроенной блокировкой «Промо» в поиске Яндекса.
 
 ---
 
@@ -26,8 +26,11 @@
     - режимы поведения при скрытии вкладки (`Пауза` / `Выгружать сцену` / `Не останавливать`).
 - **Video-обои (`.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv`):**
   - Масштабирование `cover` / `contain`, громкость, скорость воспроизведения и автопауза при скрытии вкладки.
-- **Базовый 2D `Scene` (`.pkg` / `.tex`):**
-  - Встроенный JS-распаковщик `.pkg` и декодер `.tex` для 2D-слоёв, параллакса от курсора и частиц *(проприетарные DirectX/HLSL-шейдеры и `SceneScript` в браузере не эмулируются; такие обои отмечаются бейджем `SCENE ⚠`)*.
+- **Полноценный `Scene` (`.pkg` / `.tex`) на WebGL2 (`WebWallGL` + `SceneScript AST`):**
+  - Нативный браузерный рендер оригинальных **HLSL→GLSL** шейдеров, многопроходных FBO-эффектов, частиц, `.mdl`-скелетов, живых часов/дат (безопасный AST-интерпретатор без `eval`), 128-полосной аудио-реакции, звука сцены, `$mediaThumbnail` обложек треков и кэша текстур (`Bake`).
+  - Настройки качества в реальном времени: лимит FPS (`30 / 60 / 120`), кадрирование (`cover / contain / stretch`), частицы, постобработка/Bloom, сглаживание (`FXAA / MSAA 2x / 4x`) и масштаб рендера.
+- **Библиотека, автосмена и профиль:**
+  - Избранное `★`, фильтр `★`, сортировка, кликабельные теги, кнопка `🎲 Случайные`, автосмена обоев (`новая вкладка / 15 / 30 / 60 мин`) и экспорт/импорт профиля настроек в `.json`.
 - **Импорт любых файлов и архивов:**
   - Drag & Drop или выбор файла/папки: `.zip`, `.rar`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.bz2`, `.xz`, видеофайлы, `.pkg`, отдельные `.html` и папки Steam Workshop (`...\steamapps\workshop\content\431960`).
   - Локальная база `IndexedDB`: фильтры, поиск по названию и тегам, индикатор памяти, кнопка очистки осиротевшего кэша и полная очистка библиотеки.
@@ -46,7 +49,7 @@
 
 ## Установка в Яндекс Браузер
 
-1. Скачайте готовый архив `wallengine-yandex-1.4.1.zip` со страницы [**Releases**](../../releases) (или скачайте репозиторий: `Code → Download ZIP`).
+1. Скачайте готовый архив `wallengine-yandex-1.5.0.zip` со страницы [**Releases**](../../releases) (или скачайте репозиторий: `Code → Download ZIP`).
 2. **Распакуйте** архив в постоянную папку на диске (например, `C:\Extensions\WallEngine-Yandex`) — **не удаляйте** эту папку после установки.
 3. Откройте в Яндекс Браузере страницу `browser://extensions/`.
 4. Включите **«Режим разработчика»** (`Developer mode`).
@@ -60,16 +63,13 @@
   - **JSZip v3.10.1** (MIT / GPLv3) — быстрая распаковка `.zip`.
   - **libarchive.js v2.0.2** (MIT / BSD libarchive WebAssembly) — локальная распаковка `.rar`, `.7z`, `.tar`, `.gz`, `.bz2`, `.xz` внутри Web Worker.
 
-# Донат
-
-https://yoomoney.ru/fundraise/1M3CM8D5KT5.261211
 ---
 
-# WallEngine — Live Wallpapers (Yandex Browser MV3) v1.4.1 (EN)
+# WallEngine — Live Wallpapers (Yandex Browser MV3) v1.5.0 (EN)
 
-[Русский](#wallengine--live-wallpapers-yandex-browser-mv3-v141) | **English**
+[Русский](#wallengine--live-wallpapers-yandex-browser-mv3-v150) | **English**
 
-Bring **Wallpaper Engine** style live wallpapers (`Web`, `Video`, basic `2D Scene`) to your **Yandex Browser** New Tab page and search engines — 100% offline, with zero browsing history access and built-in Yandex Search "Promo" & ad blocking.
+Bring **Wallpaper Engine** style live wallpapers (`Web`, `Video`, full `WebGL2 Scene` via **WebWallGL**) to your **Yandex Browser** New Tab page and search engines — 100% offline, with zero browsing history access and built-in Yandex Search "Promo" & ad blocking.
 
 ## Features
 
@@ -81,8 +81,11 @@ Bring **Wallpaper Engine** style live wallpapers (`Web`, `Video`, basic `2D Scen
     - tab-visibility power-saving modes (`Pause` / `Unload` / `Keep running`).
 - **Video Wallpapers (`.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv`):**
   - `cover` / `contain` scaling, volume, playback rate, and automatic pause on hidden tabs.
-- **Basic 2D `Scene` (`.pkg` / `.tex`):**
-  - Built-in JS `.pkg` unpacker and `.tex` decoder for 2D layers, cursor parallax, and particles *(proprietary DirectX/HLSL shaders and `SceneScript` are not emulated in browsers; marked with `SCENE ⚠`)*.
+- **Full WebGL2 `Scene` (`.pkg` / `.tex`) via `WebWallGL` + `SceneScript AST`:**
+  - Native WebGL2 rendering of original **HLSL→GLSL** shaders, multi-pass FBO effects, particles, `.mdl` skeletons, live clocks/dates (CSP-safe AST interpreter, zero `eval`), 128-band audio reactivity, embedded scene sound, `$mediaThumbnail` track art, and persistent texture bake cache.
+  - Live quality controls: FPS limit (`30 / 60 / 120`), fit (`cover / contain / stretch`), particles, post-processing/Bloom, anti-aliasing (`FXAA / MSAA 2x / 4x`), and render scale.
+- **Library Favorites, Playlist & Profile Backup:**
+  - `★` favorites & `★` filter tab, sorting, clickable tag chips, `🎲 Random`, auto-rotation playlist (`new tab / 15 / 30 / 60 min`), and 1-click JSON export/import of all settings, themes, widgets, and pinned sites.
 - **All-Format File & Archive Import:**
   - Drag & drop or pick archives, files, or folders: `.zip`, `.rar`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.bz2`, `.xz`, standalone videos, `.pkg`, `.html`, and Steam Workshop directories (`...\steamapps\workshop\content\431960`). All assets stay strictly local in `IndexedDB`.
 - **Yandex Browser New Tab Integration (`Ctrl+T`):**
@@ -99,7 +102,7 @@ Bring **Wallpaper Engine** style live wallpapers (`Web`, `Video`, basic `2D Scen
 
 ## Installation in Yandex Browser (Developer Mode)
 
-1. Download **`wallengine-yandex-1.4.1.zip`** from [**Releases**](../../releases) (or use `Code → Download ZIP`).
+1. Download **`wallengine-yandex-1.5.0.zip`** from [**Releases**](../../releases) (or use `Code → Download ZIP`).
 2. **Extract** the archive to a permanent folder on your drive (for example, `C:\Extensions\WallEngine-Yandex`) — **do not delete** this folder afterwards.
 3. Open `browser://extensions/` in Yandex Browser.
 4. Enable **Developer mode**.
@@ -112,10 +115,6 @@ Bring **Wallpaper Engine** style live wallpapers (`Web`, `Video`, basic `2D Scen
 - Bundled unmodified client-side libraries under `vendor/`:
   - **JSZip v3.10.1** (MIT / GPLv3) for `.zip` extraction.
   - **libarchive.js v2.0.2** (MIT / BSD libarchive WebAssembly) for `.rar`, `.7z`, `.tar`, `.gz`, `.bz2`, `.xz` extraction inside a local Web Worker.
-
-## Donate
-
-https://yoomoney.ru/fundraise/1M3CM8D5KT5.261211
 
 ## License
 
